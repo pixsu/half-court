@@ -6,6 +6,8 @@ import { VERSION, parse, type GameMsg, type Msg, type RoomMsg } from './protocol
 export type Role = 'host' | 'guest';
 
 export interface Friend {
+  /** The same after a reconnect or a refresh. */
+  id: string;
   name: string;
   look: PlayerLook;
   map: MapId;
@@ -37,6 +39,8 @@ export interface SessionEvents {
   map(map: MapId): void;
   away(on: boolean): void;
   game(msg: GameMsg): void;
+  /** They want to play again. */
+  rematch(): void;
   /** The friend is gone. A host goes back to waiting on the same link; a guest is done unless `over` is still false. */
   ended(reason: EndReason): void;
 }
@@ -69,6 +73,18 @@ export function newCode(): string {
   }
   return code;
 }
+
+/** Who this tab is, so a game can carry on after a refresh. */
+const MY_ID = (() => {
+  const KEY = 'hc-me';
+  try {
+    const id = sessionStorage.getItem(KEY) ?? newCode();
+    sessionStorage.setItem(KEY, id);
+    return id;
+  } catch {
+    return newCode();
+  }
+})();
 
 export function inviteLink(code: string) {
   return `${location.origin}${location.pathname}#join=${code}`;
@@ -105,7 +121,7 @@ export class Session {
   constructor(
     readonly role: Role,
     public code: string,
-    private me: () => Friend,
+    private me: () => Omit<Friend, 'id'>,
     private on: SessionEvents,
   ) {
     void this.open();
@@ -129,7 +145,7 @@ export class Session {
   /** My look, name or court changed. */
   sayHello() {
     const { name, look, map } = this.me();
-    this.send({ t: 'hello', v: VERSION, name, look, map });
+    this.send({ t: 'hello', v: VERSION, id: MY_ID, name, look, map });
   }
 
   /** Leave for good. */
@@ -269,7 +285,7 @@ export class Session {
     switch (msg.t) {
       case 'hello': {
         if (msg.v !== VERSION) return this.drop('version');
-        const friend: Friend = { name: msg.name, look: msg.look, map: msg.map };
+        const friend: Friend = { id: msg.id, name: msg.name, look: msg.look, map: msg.map };
         if (this.connected) return this.on.updated(friend);
         this.connected = true;
         this.rejoining = this.asleep = false;
@@ -288,6 +304,8 @@ export class Session {
         return this.on.away(msg.on);
       case 'map':
         return this.on.map(msg.map);
+      case 'rematch':
+        return this.on.rematch();
       case 'full':
         return this.drop('full');
       case 'bye':

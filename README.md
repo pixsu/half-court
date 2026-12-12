@@ -4,7 +4,7 @@ A 1v1 street basketball game for the browser, on desktop and phones. Easy to pic
 
 **Play it: https://pixsu.github.io/half-court/**
 
-**Status:** Beta. Full 1v1 games against a CPU with steals, blocks, contested shots, five dribble moves, dunks and layups, a player you can customize, five maps, and a shoot-around practice mode. Online with a friend: a shared warm-up for now, full games next.
+**Status:** Beta. Full 1v1 games against a CPU with steals, blocks, contested shots, five dribble moves, dunks and layups, a player you can customize, five maps, and a shoot-around practice mode. Full games online against a friend, too.
 
 ## Rules (street 1v1)
 
@@ -89,11 +89,15 @@ The shoot button picks the finish from what you're doing (`finishFor` in `src/ga
 ## Play a friend
 
 - **PLAY A FRIEND** gives you a link. Your friend opens it, taps JOIN, and you're on the same court, each with your own look and name. Both of you need the page open.
-- **So far:** a warm-up. One shared ball, and you can both move, dribble, shoot, dunk and rebound. No score, steals or blocks yet.
-- Your own moves and shots happen on your device right away, so the green window feels the same as offline. Your friend sees them a moment later. The panel shows the delay.
-- If the line drops, the friend rejoins by itself. Opening the menu doesn't stop the game.
+- **A real game:** the same rules as against the CPU, with steals, blocks, contests, ankle-breakers and the shot clock. A coin flip decides who gets the ball first.
+- **REMATCH** starts when you've both pressed it, and the loser gets the ball. The results count games won. Games against friends don't touch your record against the CPU.
+- Your own moves and shots happen on your device right away, so the green window feels the same as offline. Your friend sees them a moment later. The delay is under the score.
+- **If the line drops**, or your friend refreshes the page, they rejoin and the score carries on. If the host closes or refreshes the page, that game is over and needs a new link.
+- **If someone leaves the page** (a call, another app), the game waits for them. Opening the menu doesn't stop the game.
 - **How it connects:** PeerJS's free service introduces the two browsers, then they talk directly (WebRTC), falling back to PeerJS's free relay when a network blocks that. A direct connection means each device can see the other's IP address, so share links with people you know.
-- **Who decides what:** each player decides their own movement and shots, and the host decides who gets a loose ball (`src/net/`). Everything that arrives is checked before it's used (`parse` in `src/net/protocol.ts`). Raise `VERSION` there whenever the messages change.
+- **Who decides what:** whoever has the ball decides what happens to it, and the host decides loose balls, check-ups and the official score (`src/net/`). A steal or block is judged on the defender's screen, so it counts if you got there on yours, unless the ball was already gone when word arrives.
+- **Delay and blocks:** a blocked shot hangs at your hand for an instant while the other side confirms it. Online dunks fly slower for both players so there's time to see them, but on a slow connection they're still hard to block unless you jump early.
+- Everything that arrives is checked before it's used (`parse` in `src/net/protocol.ts`). Raise `VERSION` there whenever the messages change.
 
 ## My player
 
@@ -195,5 +199,5 @@ Everything visual and audio is generated in code. The only dependencies are Thre
 9. ~~Character customization~~
 10. ~~Maps~~
 11. ~~Names~~
-12. Online 1v1: ~~connect and warm up together~~, then score, steals, blocks and rematches
+12. ~~Online 1v1 with a friend~~
 13. Beta (live, gathering feedback)

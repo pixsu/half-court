@@ -2173,7 +2173,6 @@ body.touch .guide-keys {
   outline-offset: 3px;
 }
 
-body:not(.mode-online) .only-online,
 body.mode-online #btn-defender,
 body.mode-online #btn-restart {
   display: none !important;

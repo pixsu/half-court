@@ -127,7 +127,7 @@ const menu = new Menu(
     play: (mode) => startGame(mode),
     friend: () => hostGame(),
     resume,
-    restart: () => startGame(currentMode),
+    restart: () => (friend ? askRematch() : startGame(currentMode)),
     quit: toTitle,
     settingsChanged: (s) => {
       saveSettings(s);
@@ -150,11 +150,37 @@ let names = loadNames();
 /** Online: the connection, and who's on the other end once they're in. */
 let session: Session | null = null;
 let friend: Friend | null = null;
+/** Who we played last, so a game that got cut off can carry on. */
+let lastFriend = '';
+/** Games won against this friend: [you, them]. */
+let wins: [number, number] = [0, 0];
+// Kept for this tab, so a refresh in the middle of a game doesn't lose the count.
+const SERIES_KEY = 'hc-series';
+try {
+  const s = JSON.parse(sessionStorage.getItem(SERIES_KEY) ?? 'null');
+  if (typeof s?.id === 'string' && Array.isArray(s.wins) && s.wins.length === 2 && s.wins.every(Number.isInteger)) {
+    lastFriend = s.id;
+    wins = s.wins;
+  }
+} catch {
+  // no storage: the count just starts over
+}
+function setSeries(id: string, w: [number, number]) {
+  lastFriend = id;
+  wins = w;
+  try {
+    sessionStorage.setItem(SERIES_KEY, JSON.stringify({ id, wins }));
+  } catch {
+    // see above
+  }
+}
+let rematch = { me: false, them: false };
+const friendName = () => friend?.name || 'FRIEND';
 
 /** Dress and name the players, and match the scoreboard to them. */
 function applyLook() {
   const cpu = friend ? friendLook(look, friend.look) : cpuLook(look);
-  const rival = friend ? friend.name || 'FRIEND' : rivalName(names, menu.difficulty);
+  const rival = friend ? friendName() : rivalName(names, menu.difficulty);
   game.wear(look, cpu, names.you, rival);
   hud.setNames(names.you || 'YOU', rival);
   menu.setNames(names.you || 'YOU', rival);
@@ -221,7 +247,7 @@ function savePracticeBest() {
 function syncPauseInfo() {
   menu.setPauseInfo(
     friend
-      ? `WARM-UP WITH ${friend.name || 'A FRIEND'}`
+      ? `${names.you || 'YOU'} ${game.score[0]} - ${game.score[1]} ${friendName()}`
       : currentMode === 'versus'
       ? `${names.you || 'YOU'} ${game.score[0]} - ${game.score[1]} ${rivalName(names, menu.difficulty)} · ${menu.difficulty.toUpperCase()}`
       : `SHOOT-AROUND · ${game.stats.made}/${game.stats.attempts} MADE · BEST RUN ${game.stats.best}`,
@@ -332,15 +358,15 @@ function connect(role: Role, code: string) {
     status: (s) => invite.status(s),
     joined: (f) => {
       friend = f;
+      const back = f.id !== '' && f.id === lastFriend;
+      setSeries(f.id, back ? wins : [0, 0]);
       currentMode = 'online';
-      resumable = true;
       if (role === 'guest') showMap(f.map); // meet on the host's court
       mapPicker.show(world.map);
-      leaveMenu();
       applyLook();
-      game.startOnline(session!);
-      updateCamera(0, true);
-      sfx.fire();
+      startOnline(Math.random() < 0.5 ? 0 : 1, back);
+      // Still in the chat app, sending the link? They wait for you.
+      if (document.hidden) stepAway(true);
     },
     updated: (f) => {
       friend = f;
@@ -350,10 +376,44 @@ function connect(role: Role, code: string) {
       showMap(id);
       mapPicker.show(id);
     },
-    away: (on) => hud.setHint(on && friend ? `${friend.name || 'YOUR FRIEND'} STEPPED AWAY` : ''),
+    away: (on) => game.setAway('friend', on),
     game: (msg) => game.receive(msg),
+    rematch: () => {
+      rematch.them = true;
+      if (menu.open && menu.screen === 'result') menu.setAgain(rematch.me ? 'WAITING...' : 'REMATCH', rematch.me, `${friendName()} WANTS A REMATCH`);
+      tryRematch();
+    },
     ended: (reason) => friendGone(role, reason),
   });
+}
+
+function startOnline(first: 0 | 1, resume = false) {
+  rematch = { me: false, them: false };
+  resumable = true;
+  leaveMenu();
+  game.paused = false;
+  game.startOnline(session!, first, resume);
+  updateCamera(0, true);
+  sfx.fire();
+}
+
+function askRematch() {
+  sfx.tap();
+  rematch.me = true;
+  session?.send({ t: 'rematch' });
+  menu.setAgain('WAITING...', true, `WAITING FOR ${friendName()}`);
+  tryRematch();
+}
+
+/** Both want to: go again, and whoever lost gets the ball first. */
+function tryRematch() {
+  if (rematch.me && rematch.them) startOnline(game.score[0] > game.score[1] ? 1 : 0);
+}
+
+/** I left the page, or came back. */
+function stepAway(on: boolean) {
+  session?.send({ t: 'away', on });
+  game.setAway('me', on);
 }
 
 function friendGone(role: Role, reason: EndReason) {
@@ -385,6 +445,7 @@ function backToCourt() {
 function leaveOnline(keepInvite = false) {
   session?.close();
   session = null;
+  setSeries('', [0, 0]);
   if (friend) backToCourt();
   if (!keepInvite && location.hash) history.replaceState(null, '', location.pathname + location.search);
 }
@@ -396,6 +457,15 @@ window.addEventListener('pagehide', (e) => {
 
 game.onGameOver = (r) => {
   resumable = false;
+  if (friend) {
+    // Games against friends don't touch your record against the CPU.
+    wins[r.winner]++;
+    setSeries(lastFriend, wins);
+    enterMenu();
+    menu.showResult(r, `GAMES: ${names.you || 'YOU'} ${wins[0]} - ${wins[1]} ${friendName()}`);
+    if (rematch.them) menu.setAgain('REMATCH', false, `${friendName()} WANTS A REMATCH`);
+    return;
+  }
   const news = addResult(records, menu.difficulty, r.winner === 0, Math.abs(r.score[0] - r.score[1]));
   enterMenu();
   menu.showResult(r, news);
@@ -403,9 +473,10 @@ game.onGameOver = (r) => {
 
 // Switching apps or tabs pauses the game and silences it.
 document.addEventListener('visibilitychange', () => {
-  if (friend) session?.send({ t: 'away', on: document.hidden });
   if (!document.hidden) session?.wake();
-  if (document.hidden) pause();
+  // Against a friend the game waits for you by itself, without the menu.
+  if (friend) stepAway(document.hidden);
+  else if (document.hidden) pause();
   const ctx = sfx.context;
   if (ctx) void (document.hidden ? ctx.suspend() : ctx.resume());
 });

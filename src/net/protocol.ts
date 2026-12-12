@@ -8,7 +8,7 @@ import { MISS_LABEL, TIMING_LABEL, type Timing } from '../shot/shot';
 import { MAP_IDS, type MapId } from '../world/maps';
 
 /** Both players need the same one. Raise it whenever the messages change. */
-export const VERSION = 1;
+export const VERSION = 2;
 
 type V2 = [number, number];
 type V3 = [number, number, number];
@@ -30,6 +30,8 @@ export interface StateMsg {
   m: V2;
   /** Holding the shoot button (hanging on the rim). */
   h: boolean;
+  /** Crouched, loading a block. */
+  c: boolean;
   /** Host only, while the ball is loose: its position and velocity. */
   b?: [V3, V3];
 }
@@ -45,7 +47,17 @@ export interface ShotMsg {
   label: string;
 }
 
-/** Things that happen on the court. */
+/** The host's word on where the game stands. Host first in both lists. */
+interface Tally {
+  score: V2;
+  /** 7 numbers a side, in the order of BOX_KEYS (game.ts). */
+  box: number[];
+}
+
+/**
+ * Things that happen on the court. Whoever holds the ball decides what
+ * happens to it; the host decides loose balls and restarts.
+ */
 export type GameMsg =
   | StateMsg
   | ShotMsg
@@ -53,11 +65,31 @@ export type GameMsg =
   | { t: 'move'; kind: MoveKind; d: V2; turn: -1 | 1; tired: boolean }
   | { t: 'finish'; kind: FinishKind; style: DunkStyle; turn: number; p: V2 }
   /** The host decides who gets a loose ball. */
-  | { t: 'ball'; host: boolean };
+  | { t: 'ball'; host: boolean }
+  /** Defense you can see: a block jump, a steal swipe. */
+  | { t: 'jump'; high: boolean }
+  | { t: 'swipe' }
+  /** "I got the ball" / "I got a hand on it": judged on the defender's screen... */
+  | { t: 'steal' }
+  | { t: 'block'; p: V3; v: V3 }
+  /** ...and the player with the ball confirms it, or says it was already gone. */
+  | { t: 'stolen'; p: V3; v: V3 }
+  | { t: 'blocked'; p: V3; v: V3 }
+  | { t: 'no'; what: 'steal' | 'block' }
+  /** Your dribble move dropped them. */
+  | { t: 'ankles' }
+  /** I let the shot clock run out. */
+  | { t: 'clock' }
+  /** Host: check the ball to this side. */
+  | ({ t: 'check'; host: boolean } & Tally)
+  /** Host: that's the game. */
+  | ({ t: 'over' } & Tally);
 
 /** Things about the connection. */
 export type RoomMsg =
-  | { t: 'hello'; v: number; look: PlayerLook; name: string; map: MapId }
+  /** `id` stays the same when a player reconnects, so the game can carry on. */
+  | { t: 'hello'; v: number; id: string; look: PlayerLook; name: string; map: MapId }
+  | { t: 'rematch' }
   | { t: 'map'; map: MapId }
   | { t: 'away'; on: boolean }
   | { t: 'ping'; at: number }
@@ -92,6 +124,21 @@ const oneOf = <T extends string>(list: readonly T[], v: unknown): T | null => (l
 function vec<N extends 2 | 3>(v: unknown, n: N): (N extends 2 ? V2 : V3) | null {
   if (!Array.isArray(v) || v.length !== n || v.some((x) => num(x) === null)) return null;
   return [...v] as N extends 2 ? V2 : V3;
+}
+
+function tally(raw: Raw): Tally | null {
+  const whole = (v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) < 1000;
+  const { score, box } = raw;
+  if (!Array.isArray(score) || score.length !== 2 || !score.every(whole)) return null;
+  if (!Array.isArray(box) || box.length !== 14 || !box.every(whole)) return null;
+  return { score: [score[0], score[1]], box: [...box] };
+}
+
+/** A spot and a push for the ball. */
+function knock(raw: Raw): { p: V3; v: V3 } | null {
+  const p = vec(raw.p, 3);
+  const v = vec(raw.v, 3);
+  return p && v && { p, v };
 }
 
 const MOVE_KINDS = Object.keys(MOVES) as MoveKind[];
@@ -137,7 +184,7 @@ export function parse(raw: unknown): Msg | null {
       const m = vec(raw.m, 2);
       const f = num(raw.f, 1000);
       if (!p || !v || !m || f === null) return null;
-      const out: StateMsg = { t: 's', p, v, m, f, h: raw.h === true };
+      const out: StateMsg = { t: 's', p, v, m, f, h: raw.h === true, c: raw.c === true };
       if (Array.isArray(raw.b)) {
         const bp = vec(raw.b[0], 3);
         const bv = vec(raw.b[1], 3);
@@ -169,11 +216,36 @@ export function parse(raw: unknown): Msg | null {
     }
     case 'ball':
       return { t: 'ball', host: raw.host === true };
+    case 'jump':
+      return { t: 'jump', high: raw.high === true };
+    case 'swipe':
+    case 'steal':
+    case 'ankles':
+    case 'clock':
+    case 'rematch':
+      return { t: raw.t };
+    case 'block':
+    case 'stolen':
+    case 'blocked': {
+      const k = knock(raw);
+      return k && { t: raw.t, ...k };
+    }
+    case 'no':
+      return { t: 'no', what: raw.what === 'block' ? 'block' : 'steal' };
+    case 'check': {
+      const k = tally(raw);
+      return k && { t: 'check', host: raw.host === true, ...k };
+    }
+    case 'over': {
+      const k = tally(raw);
+      return k && { t: 'over', ...k };
+    }
     case 'hello': {
       const map = oneOf(MAP_IDS, raw.map);
       return {
         t: 'hello',
         v: num(raw.v) ?? 0,
+        id: typeof raw.id === 'string' ? raw.id.slice(0, 16) : '',
         look: cleanLook(raw.look as Partial<PlayerLook> | null),
         name: cleanName(raw.name),
         map: map ?? 'cage',
@@ -199,5 +271,5 @@ export function parse(raw: unknown): Msg | null {
   }
 }
 
-const LABELS = ['SLAM!', 'TWO-HAND JAM!', '360!'];
+const LABELS = ['SLAM!', 'TWO-HAND JAM!', '360!', 'POSTERIZED!'];
 const cleanLabel = (v: unknown) => oneOf(LABELS, v) ?? '';

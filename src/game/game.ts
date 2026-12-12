@@ -78,6 +78,8 @@ export interface Result {
   box: [BoxScore, BoxScore];
 }
 
+const BOX_KEYS = ['made', 'attempts', 'twoMade', 'twoAttempts', 'steals', 'blocks', 'dunks'] as const satisfies (keyof BoxScore)[];
+
 const emptyBox = (): BoxScore => ({ made: 0, attempts: 0, twoMade: 0, twoAttempts: 0, steals: 0, blocks: 0, dunks: 0 });
 
 export const WIN_SCORE = 11;
@@ -104,8 +106,16 @@ const RIM_BLOCK_REACH = 0.7;
 const LAYUP_BLOCK_REACH = 0.58;
 /** A defender this close (m) to the slam can get dunked on. */
 const POSTER_RANGE = 1.05;
+/** Dunks against you (and online, both ways) fly this much slower, so there's time to see them and jump. */
+const SLOW_DUNK = 1.4;
 /** Online: seconds between position updates. */
 const SEND_EVERY = 0.05;
+/** Online: give up waiting for a block to be confirmed (s). */
+const CLAIM_TIME = 1;
+/** Online: a breather when someone comes back to the game (s). */
+const BACK_TIME = 1;
+/** Online: base chance that a move drops a defender who's going the wrong way. */
+const ANKLES_ONLINE = 0.22;
 /** Online: the host sees the friend a little late, so the friend reaches further (m). */
 const FRIEND_REACH = 0.2;
 
@@ -177,6 +187,17 @@ export class Game {
   private friend: StateMsg | null = null;
   private friendAge = 0;
   private sendT = 0;
+  /** Got a hand on their shot, and waiting to hear if it counts: the ball hangs there. */
+  private claimT = 0;
+  private claimed = false;
+  private heldFlight = 0;
+  /** The shot in the air has hit something (or gone in), so it can't be blocked. */
+  private touched = false;
+  /** One of us left the page: both wait. */
+  private away = { me: false, friend: false };
+  private holdT = 0;
+  /** Where the game stood when the line dropped. */
+  private kept: Pick<Game, 'score' | 'stats' | 'box'> & { streak: [number, number]; offense: Side; winner: Side | null } | null = null;
 
   // Juice
   readonly fx = new Particles();
@@ -275,34 +296,87 @@ export class Game {
     }
   }
 
-  /** Warm up with a friend: one shared ball, no score yet. */
-  startOnline(net: NetLink) {
+  /**
+   * A game against a friend. The host restarts play, so `first` (who gets the
+   * ball) only matters there. `resume` picks up where a dropped game left off.
+   */
+  startOnline(net: NetLink, first: Side, resume = false) {
+    const kept = resume ? this.kept : null;
+    this.kept = null;
     this.start('online', 'normal');
     this.net = net;
     this.friend = null;
     this.sendT = 0;
+    this.claimT = 0;
+    this.away = { me: false, friend: false };
+    this.holdT = 0;
+    this.defenseHintShown = false;
     this.cpu.speedMul = 1;
     this.cpu.root.visible = true;
-    const x = net.isHost ? -1.5 : 1.5;
-    this.user.resetAt(x, 8, Math.PI);
-    this.cpu.resetAt(-x, 8, Math.PI);
-    this.giveBall(net.isHost ? 0 : 1);
-    this.hud.banner('WARM-UP', 'big', `YOU AND ${this.rival}`);
+    if (kept) {
+      this.score = kept.score;
+      this.stats = kept.stats;
+      this.box = kept.box;
+      this.streak = kept.streak;
+      this.winner = kept.winner;
+      for (const s of [0, 1] as Side[]) this.setFire(s, this.streak[s] >= FIRE_STREAK);
+    }
+    const x = net.isHost ? -1.2 : 1.2;
+    this.user.resetAt(x, 8.6, Math.PI);
+    this.cpu.resetAt(-x, 8.6, Math.PI);
+    this.user.hasBall = this.cpu.hasBall = false;
+    this.handler = null;
+    this.ball.hold(this.tmp.set(0, 0.12, 6));
+    this.endPossession(kept ? kept.offense : first, 2);
+    this.hud.setHint('');
+    this.hud.banner(kept ? 'BACK IN IT' : 'FIRST TO 11', 'big', kept ? `${this.score[0]} - ${this.score[1]}` : `${this.you} VS ${this.rival} · WIN BY 2`);
   }
 
   /** Back to the empty court behind the title. */
   stopOnline() {
     if (!this.net) return;
+    this.kept =
+      this.phase === 'over'
+        ? null
+        : { score: this.score, stats: this.stats, box: this.box, streak: this.streak, winner: this.winner, offense: this.phase === 'dead' ? this.nextOffense : this.offense };
     this.net = null;
     this.friend = null;
+    this.claimT = 0;
+    this.holdT = 0;
     this.mode = 'practice';
     this.windupBy = null;
+    this.winner = null;
     this.phase = 'live';
+    this.setFire(0, false);
+    this.setFire(1, false);
     this.cpu.root.visible = this.cpuOn;
     this.user.resetAt(0, 8, Math.PI);
     this.giveBall(0);
     this.hud.setHint('');
     this.hud.setMode('practice');
+  }
+
+  /** Someone left the page (or came back): nobody plays against a statue. */
+  setAway(who: 'me' | 'friend', on: boolean) {
+    if (!this.net || this.away[who] === on) return;
+    this.away[who] = on;
+    if (this.away.me || this.away.friend) {
+      this.holdT = Infinity;
+      if (this.away.friend) this.hud.setHint(`WAITING FOR ${this.rival} TO COME BACK`);
+    } else {
+      this.holdT = BACK_TIME;
+      this.hud.setHint('');
+      if (this.phase !== 'over') this.hud.banner('GET READY', 'big');
+    }
+  }
+
+  /** A real game (CPU or friend), not the shoot-around. */
+  private get match() {
+    return this.mode !== 'practice';
+  }
+
+  private get rivalOn() {
+    return this.cpuOn || this.net !== null;
   }
 
   /** Is the CPU on the court? */
@@ -344,6 +418,9 @@ export class Game {
 
   private setupCheck(off: Side) {
     this.boxedOut = false;
+    this.claimT = 0;
+    this.claimed = false;
+    this.friend = null; // what they said last was before the restart
     this.offense = off;
     this.needsClear = false;
     this.shotClock = SHOT_CLOCK;
@@ -358,10 +435,11 @@ export class Game {
     const d = this.players[1 - off];
     o.resetAt(0, 9.6, Math.PI);
     // A CPU that expects a drive waits closer to the rim.
-    d.resetAt(0, 8.25 - (off === 0 ? this.ai.dropBack : 0), 0);
+    d.resetAt(0, 8.25 - (off === 0 && !this.net ? this.ai.dropBack : 0), 0);
     this.giveBall(off);
     if (off === 1) this.ai.onPossession();
     this.hud.banner(off === 0 ? 'YOUR BALL' : `${this.rival} BALL`, off === 0 ? 'you' : 'cpu', this.gamePointText());
+    if (this.net?.isHost) this.net.send({ t: 'check', host: off === 0, ...this.tally() });
   }
 
   private gamePointText(): string {
@@ -390,6 +468,10 @@ export class Game {
   }
 
   update(realDt: number) {
+    if (this.holdT > 0) {
+      this.holdT -= realDt;
+      return;
+    }
     // Juice: hit-stop freezes the action for a few frames, slow motion eases in and out.
     let dt = realDt;
     if (this.hitStopT > 0) {
@@ -407,7 +489,7 @@ export class Game {
     this.shake = Math.max(0, this.shake - realDt * 1.6);
     this.updateJuice(dt, realDt);
 
-    const versus = this.mode === 'versus';
+    const versus = this.match;
     const live = this.phase === 'live';
 
     if (this.phase === 'shot') this.flightT += dt;
@@ -459,7 +541,7 @@ export class Game {
     this.userMoves(dt, live);
 
     // CPU actions
-    if (versus) {
+    if (this.mode === 'versus') {
       if (live && this.windupBy === null && this.handler === 1 && this.ai.wantShoot && this.cpu.mode === 'move') {
         this.startShot(1);
       }
@@ -482,7 +564,7 @@ export class Game {
     const zero = { x: 0, y: 0 };
     const hit0 = this.user.update(dt, frozen ? zero : this.input.move);
     const hit1 = this.net ? this.updateFriend(dt) : this.cpuOn ? this.cpu.update(dt, frozen ? zero : this.ai.move) : false;
-    if (this.cpuOn || this.net) this.separate();
+    if (this.rivalOn) this.separate();
     this.head.copy(this.user.pos).setY(2.35 + this.user.lift);
 
     // Steal swipes connect a beat after they start.
@@ -537,7 +619,13 @@ export class Game {
     }
 
     this.checkRimBlock();
-    this.ball.update(dt);
+    if (this.claimT > 0) {
+      this.heldFlight += dt;
+      this.claimT -= realDt;
+      if (this.claimT <= 0) this.letFly();
+    } else {
+      this.ball.update(dt);
+    }
     this.checkBlock();
     this.updatePhase(dt);
     if (this.net) this.sendState(realDt);
@@ -569,7 +657,6 @@ export class Game {
   private updateGuide(atRim: FinishKind | null) {
     let cue: GuideCue | null = null;
     if (this.mode === 'practice' || this.handler === 0) this.guideFor = 'attack';
-    else if (this.net) this.guideFor = this.handler === 1 ? 'friend' : 'loose';
     else if (this.handler === 1) this.guideFor = 'defend';
     else if (this.phase === 'loose' || (this.phase === 'shot' && this.flightT > 0.25)) this.guideFor = 'loose';
     if (this.guideFor === 'attack') {
@@ -587,7 +674,7 @@ export class Game {
   }
 
   private updatePhase(dt: number) {
-    const versus = this.mode === 'versus';
+    const versus = this.match;
     switch (this.phase) {
       case 'check':
         this.phaseT -= dt;
@@ -602,10 +689,10 @@ export class Game {
         if (this.windupBy === null && !(this.handler !== null && this.players[this.handler].finish)) this.shotClock -= dt;
         if (this.shotClock <= 0) {
           this.shotClock = 0;
-          this.hud.banner('SHOT CLOCK', 'miss', this.offense === 0 ? `${this.rival} BALL` : 'YOUR BALL');
-          this.sfx.buzzer();
-          this.input.vibrate(90);
-          this.endPossession((1 - this.offense) as Side, 1.2);
+          if (this.net && this.handler === 1) break; // they call their own clock
+          this.net?.send({ t: 'clock' });
+          this.violation();
+          break;
         }
         if (this.needsClear && this.handler !== null) {
           const h = this.players[this.handler];
@@ -634,7 +721,8 @@ export class Game {
 
       case 'dead':
         this.phaseT -= dt;
-        if (this.phaseT <= 0) {
+        // Online the host restarts play.
+        if (this.phaseT <= 0 && (!this.net || this.net.isHost)) {
           if (this.winner !== null) this.finish(this.winner);
           else this.setupCheck(this.nextOffense);
         }
@@ -643,6 +731,13 @@ export class Game {
       case 'over':
         break;
     }
+  }
+
+  private violation() {
+    this.hud.banner('SHOT CLOCK', 'miss', this.offense === 0 ? `${this.rival} BALL` : 'YOUR BALL');
+    this.sfx.buzzer();
+    this.input.vibrate(90);
+    this.endPossession((1 - this.offense) as Side, 1.2);
   }
 
   /** Stop play for a moment, then check the ball to `next`. */
@@ -688,7 +783,7 @@ export class Game {
     this.giveBall(side);
     this.phase = 'live';
     this.sfx.catchBall();
-    if (this.mode !== 'versus') return;
+    if (!this.match) return;
 
     this.shotClock = SHOT_CLOCK;
     if (side !== this.offense) {
@@ -720,8 +815,10 @@ export class Game {
     let wa = 0.5;
     // Online each player gives way on their own screen.
     if (this.net) {
-      a.pos.x -= nx * push * 0.5;
-      a.pos.z -= nz * push * 0.5;
+      if (a.finish) return;
+      wa = b.finish ? 1 : 0.5;
+      a.pos.x -= nx * push * wa;
+      a.pos.z -= nz * push * wa;
       a.keepInBounds();
       a.sync();
       return;
@@ -753,7 +850,7 @@ export class Game {
   /** Would this side win the game by scoring `pts` right now? */
   private winsWith(side: Side, pts: number) {
     const mine = this.score[side] + pts;
-    return this.mode === 'versus' && mine >= WIN_SCORE && mine - this.score[1 - side] >= 2;
+    return this.match && mine >= WIN_SCORE && mine - this.score[1 - side] >= 2;
   }
 
   /**
@@ -761,7 +858,7 @@ export class Game {
    * Null means a regular jump shot (standing still, too far, or moving away).
    */
   private finishFor(side: Side): FinishKind | null {
-    if (this.mode === 'versus' && this.needsClear) return null;
+    if (this.match && this.needsClear) return null;
     const p = this.players[side];
     const dx = RIM_CENTER.x - p.pos.x;
     const dz = RIM_CENTER.z - p.pos.z;
@@ -780,7 +877,7 @@ export class Game {
 
   /** A defender right there (beside or in front), still on their feet and paying attention. */
   private guarded(side: Side, nx: number, nz: number): boolean {
-    if (!this.cpuOn) return false;
+    if (!this.rivalOn) return false;
     const p = this.players[side];
     const def = this.players[1 - side];
     if (def.mode === 'stagger' || def.mode === 'steal' || (side === 0 && this.ai.isShaken)) return false;
@@ -806,7 +903,7 @@ export class Game {
       // Straight out of a spin: go all the way around.
       const spun = this.moveKind[side] === 'spin' && this.sinceMove[side] < 0.7;
       if (spun || (side === 0 && this.mode === 'practice' && Math.random() < 0.12)) style = 'spin360';
-      p.startFinish('dunk', style, p.pos.x >= 0 ? 1 : -1, side === 1 ? 1.4 : 1);
+      p.startFinish('dunk', style, p.pos.x >= 0 ? 1 : -1, side === 1 || this.net ? SLOW_DUNK : 1);
       this.cpuHangs = side === 1 && Math.random() < 0.6;
       this.net?.send({ t: 'finish', kind, style, turn: p.finish!.turn, p: pack2(p.pos) });
       this.sfx.takeoff();
@@ -844,7 +941,7 @@ export class Game {
 
     // Dunked on: they jumped too late, or just stood there.
     let poster = false;
-    if (this.cpuOn && def.mode !== 'stagger') {
+    if (this.rivalOn && def.mode !== 'stagger') {
       const dist = Math.hypot(def.pos.x - p.pos.x, def.pos.z - p.pos.z);
       const jumping = def.mode === 'block' ? Math.random() < 0.6 : def.mode === 'crouch';
       poster = dist < POSTER_RANGE && (jumping || Math.random() < 0.1);
@@ -867,6 +964,7 @@ export class Game {
     this.handler = null;
     this.windupBy = null;
     this.phase = 'shot';
+    this.touched = false;
     this.flightT = 9; // too late to block
     this.shot = { shooter: side, points: 1, timing: 'perfect', style: 'dunk', label };
     this.box[side].attempts++;
@@ -885,8 +983,9 @@ export class Game {
 
   /** A jumping defender can reach a dunk or layup before it leaves the hand. */
   private checkRimBlock() {
-    if (this.mode !== 'versus' || this.phase !== 'live' || this.handler === null) return;
+    if (!this.match || this.phase !== 'live' || this.handler === null) return;
     const side = this.handler;
+    if (this.net && (side === 0 || this.claimed)) return; // the defender's screen judges it
     const p = this.players[side];
     const f = p.finish;
     // A layup can't be touched until you've had a fair chance to let it go.
@@ -897,8 +996,15 @@ export class Game {
     // Your reach is a bit longer than the CPU's on layups: it has perfect timing, you don't.
     const reach = f.kind === 'layup' && side === 0 ? LAYUP_BLOCK_REACH : RIM_BLOCK_REACH + (f.kind === 'layup' ? 0.1 : 0);
     if (hands.distanceTo(this.ball.pos) > reach) return;
+    if (this.net) return this.claimBlock(f.kind);
 
-    const label = f.kind === 'dunk' ? 'DENIED!' : null;
+    this.swat(side, def, this.stuff(side));
+  }
+
+  /** Blocked before it left the hand: the dunk or layup is over. Returns what the pop-up says. */
+  private stuff(side: Side): string | null {
+    const p = this.players[side];
+    const f = p.finish!;
     this.box[side].attempts++;
     if (side === 0) {
       this.stats.attempts++;
@@ -911,13 +1017,14 @@ export class Game {
     this.windupBy = null;
     this.phase = 'shot';
     this.shot = { shooter: side, points: 1, timing: 'early', style: f.kind };
-    this.swat(side, def, label);
+    return f.kind === 'dunk' ? 'DENIED!' : null;
   }
 
   // ------------------------------------------------------------ shooting
 
   private startWindup(side: Side) {
     const p = this.players[side];
+    this.claimed = false;
     this.windupBy = side;
     this.meter = 0;
     this.overHold = 0;
@@ -929,7 +1036,7 @@ export class Game {
     if (side === 0) this.hud.showMeter(GREEN_CENTER, this.width, this.contest > 0.45);
     else {
       this.ai.pickRelease();
-      if (!this.net) this.sfx.tell();
+      this.sfx.tell();
     }
   }
 
@@ -951,6 +1058,7 @@ export class Game {
     this.handler = null;
     this.windupBy = null;
     this.phase = 'shot';
+    this.touched = false;
     this.flightT = 0;
     this.shot = { shooter: side, points, timing, style: layup ? 'layup' : 'jump' };
     const u = this.user.pos;
@@ -995,7 +1103,8 @@ export class Game {
   }
 
   private onBallEvent(e: BallEvent) {
-    const versus = this.mode === 'versus';
+    const versus = this.match;
+    if (this.phase === 'shot') this.touched = true;
     const shooter = this.shot?.shooter ?? 0;
     switch (e.type) {
       case 'rim':
@@ -1076,7 +1185,7 @@ export class Game {
       case 'miss':
         this.streak[shooter] = 0;
         // Landing from a layup under the rim, you don't just grab your own miss.
-        if (this.shot?.style === 'layup' && this.mode === 'versus') this.fumbleT[shooter] = 1;
+        if (this.shot?.style === 'layup' && versus) this.fumbleT[shooter] = 1;
         if (shooter === 0) {
           this.stats.streak = 0;
           this.hud.setStats(this.stats);
@@ -1098,6 +1207,7 @@ export class Game {
   }
 
   private finish(winner: Side) {
+    if (this.net?.isHost) this.net.send({ t: 'over', ...this.tally() });
     this.phase = 'over';
     // The ball stays loose under the rim; the players celebrate / sulk.
     this.handler = null;
@@ -1118,20 +1228,19 @@ export class Game {
     if (winner === 0) this.sfx.fire();
     this.input.vibrate(winner === 0 ? [30, 60, 30, 60, 80] : 120);
     this.hud.setScore(this.score, null, null);
-    window.setTimeout(
-      () =>
-        this.onGameOver({
-          winner,
-          score: [...this.score] as [number, number],
-          made: this.stats.made,
-          attempts: this.stats.attempts,
-          best: this.stats.best,
-          steals: this.stats.steals,
-          blocks: this.stats.blocks,
-          box: [{ ...this.box[0] }, { ...this.box[1] }],
-        }),
-      1600,
-    );
+    window.setTimeout(() => {
+      if (this.phase !== 'over') return; // they left, or the line dropped
+      this.onGameOver({
+        winner,
+        score: [...this.score] as [number, number],
+        made: this.stats.made,
+        attempts: this.stats.attempts,
+        best: this.stats.best,
+        steals: this.stats.steals,
+        blocks: this.stats.blocks,
+        box: [{ ...this.box[0] }, { ...this.box[1] }],
+      });
+    }, 1600);
   }
 
   // ------------------------------------------------------------ juice
@@ -1197,8 +1306,7 @@ export class Game {
     }
     // No time to load up when they're already in the air: pressing jumps right away.
     if (flight && this.input.actionPressed && p.mode === 'move') {
-      p.startBlock(true);
-      this.sfx.jump();
+      this.leap(true);
       return;
     }
     // Up for a jumper: leap at the shooter.
@@ -1215,8 +1323,7 @@ export class Game {
       }
     }
     if (shooting && this.input.actionPressed && p.mode === 'move') {
-      p.startBlock(false);
-      this.sfx.jump();
+      this.leap(false);
       return;
     }
     if (this.input.actionPressed && p.mode === 'move') {
@@ -1230,9 +1337,14 @@ export class Game {
       p.mode = 'move';
       if (this.phase === 'live') this.doSteal(0);
     } else {
-      p.startBlock(this.cpu.finish !== null);
-      this.sfx.jump();
+      this.leap(this.cpu.finish !== null);
     }
+  }
+
+  private leap(high: boolean) {
+    this.user.startBlock(high);
+    this.sfx.jump();
+    this.net?.send({ t: 'jump', high });
   }
 
   /** The CPU is loading up a jumper (or just let it go). */
@@ -1244,6 +1356,7 @@ export class Game {
   private doSteal(side: Side) {
     this.players[side].startSteal();
     this.sfx.swipe();
+    if (side === 0) this.net?.send({ t: 'swipe' });
     this.pendingSteal = { side, t: 0.11 };
   }
 
@@ -1273,18 +1386,28 @@ export class Game {
       stealer.slowT = 0.45;
       return;
     }
+    if (this.net) this.net.send({ t: 'steal' }); // they still had it, if they say so
+    else this.poke(side, this.pokeVel(stealer, h));
+  }
 
-    // Poked loose
+  private pokeVel(stealer: Player, h: Player): THREE.Vector3 {
+    const dir = this.tmp.set(stealer.pos.x - h.pos.x, 0, stealer.pos.z - h.pos.z);
+    if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
+    dir.normalize();
+    return new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar((Math.random() - 0.5) * 2.4).addScaledVector(dir, 2.6).setY(1.2);
+  }
+
+  /** `side` pokes the ball loose. */
+  private poke(side: Side, vel: THREE.Vector3) {
+    const victim = (1 - side) as Side;
+    const stealer = this.players[side];
+    const h = this.players[victim];
     h.hasBall = false;
     this.fumbleT[victim] = 0.5;
     this.handler = null;
     this.windupBy = null;
     this.shot = null;
     this.boxedOut = false;
-    const dir = this.tmp.set(stealer.pos.x - h.pos.x, 0, stealer.pos.z - h.pos.z);
-    if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1);
-    dir.normalize();
-    const vel = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar((Math.random() - 0.5) * 2.4).addScaledVector(dir, 2.6).setY(1.2);
     this.ball.knockLoose(vel);
     this.phase = 'loose';
     this.phaseT = 0;
@@ -1307,7 +1430,7 @@ export class Game {
 
   /** How much `shooter` is being contested right now (0 = wide open, 1 = smothered). */
   private contestOn(shooter: Side): number {
-    if (!this.cpuOn) return 0;
+    if (!this.rivalOn) return 0;
     const s = this.players[shooter];
     const d = this.players[1 - shooter];
     if (d.mode === 'stagger') return 0;
@@ -1327,32 +1450,35 @@ export class Game {
 
   /** A jumping defender's hands meet the ball right after release. */
   private checkBlock() {
-    if (this.mode !== 'versus' || this.phase !== 'shot' || !this.shot || this.flightT > 0.5) return;
+    if (!this.match || this.phase !== 'shot' || !this.shot || this.flightT > 0.5) return;
     if (this.ball.state !== 'flight') return;
     const shooter = this.shot.shooter;
+    if (this.net && (shooter === 0 || this.claimed)) return; // the defender's screen judges it
     const def = this.players[1 - shooter];
     // Needs to be near the top of the jump, with hands right on the ball.
     if (def.mode !== 'block' || def.jumpHeight < BLOCK_MIN_HEIGHT) return;
     const hands = def.handsTop(this.tmp);
     if (hands.distanceTo(this.ball.pos) > BLOCK_REACH[1 - shooter]) return;
 
+    if (this.net) return this.claimBlock(this.shot.style);
     this.swat(shooter, def, null);
   }
 
-  /** The shot gets knocked away by `def`. */
-  private swat(shooter: Side, def: Player, label: string | null) {
+  /** `mine`: your own block. */
+  private swatVel(style: ShotStyle, def: Player, mine: boolean): THREE.Vector3 {
     const fwd = new THREE.Vector3(Math.sin(def.facing), 0, Math.cos(def.facing));
     const side = new THREE.Vector3(-fwd.z, 0, fwd.x).multiplyScalar((Math.random() - 0.5) * 3);
-    if (this.shot?.style === 'jump') {
-      // Your blocks stay closer to you, so you can go get them.
-      const mine = shooter === 1;
-      this.ball.knockLoose(fwd.multiplyScalar(mine ? 2.7 : 3.4).add(mine ? side.multiplyScalar(0.6) : side).setY(-0.6));
-      if (mine) this.boxedOut = true;
-    } else {
-      // At the rim it's tipped down beside the blocker, not out to the driver.
-      side.normalize().multiplyScalar(1.5 + Math.random() * 0.8);
-      this.ball.knockLoose(side.addScaledVector(fwd, 0.5).setY(-1.5));
-    }
+    // Your blocks stay closer to you, so you can go get them.
+    if (style === 'jump') return fwd.multiplyScalar(mine ? 2.7 : 3.4).add(mine ? side.multiplyScalar(0.6) : side).setY(-0.6);
+    // At the rim it's tipped down beside the blocker, not out to the driver.
+    side.normalize().multiplyScalar(1.5 + Math.random() * 0.8);
+    return side.addScaledVector(fwd, 0.5).setY(-1.5);
+  }
+
+  /** The shot gets knocked away by `def`. */
+  private swat(shooter: Side, def: Player, label: string | null, vel = this.swatVel(this.shot!.style, def, shooter === 1)) {
+    this.ball.knockLoose(vel);
+    if (shooter === 1 && this.shot?.style === 'jump' && !this.net) this.boxedOut = true;
     this.streak[shooter] = 0;
     // Whoever got blocked is off balance: the blocker has first go at the ball.
     this.fumbleT[shooter] = 1;
@@ -1453,7 +1579,7 @@ export class Game {
   private pickSide(): -1 | 1 {
     if (Math.abs(this.input.move.x) > 0.3) return this.input.move.x < 0 ? -1 : 1;
     const dx = this.cpu.pos.x - this.user.pos.x;
-    if (this.cpuOn && Math.abs(dx) > 0.15) return dx > 0 ? -1 : 1;
+    if (this.rivalOn && Math.abs(dx) > 0.15) return dx > 0 ? -1 : 1;
     return Math.random() < 0.5 ? -1 : 1;
   }
 
@@ -1513,6 +1639,7 @@ export class Game {
       this.hud.popup(tiredOut ? 'TIRED!' : n > 1 ? `${spec.label} ×${n}` : spec.label, this.head, tiredOut ? 'miss' : n > 1 ? 'combo' : 'timing', -24);
     }
     if (side === 0 && this.cpuOn && !tiredOut) this.cpuReacts(kind, dir);
+    if (side === 0 && this.net && !tiredOut) this.friendBites(kind, dir);
   }
 
   /** The CPU defender either bites on your move or reads it. */
@@ -1560,21 +1687,77 @@ export class Game {
 
     const chance = Math.min(0.65, this.ai.ankleChance * spec.ankles * fit * combo);
     if (dist < 1.25 && Math.random() < chance) {
-      def.stagger(0.9);
-      this.hud.popup('ANKLES!', at, 'fire');
-      this.fx.burst('dust', def.pos, 14, 1.2);
-      this.sfx.thud();
-      this.hitStopT = 0.08;
-      this.shake = Math.max(this.shake, 0.3);
-      this.crowd.react('ooh', 1);
-      this.input.vibrate([20, 30, 20]);
-      this.sfx.ooh();
+      this.breakAnkles(def);
     } else if (fit > 1.2) {
       this.hud.popup('GOT THEM LEANING', at, 'make-small');
     }
   }
 
+  private breakAnkles(def: Player) {
+    def.stagger(0.9);
+    this.hud.popup(def === this.user ? 'YOUR ANKLES!' : 'ANKLES!', def.pos.clone().setY(2.5), def === this.user ? 'cpu' : 'fire');
+    this.fx.burst('dust', def.pos, 14, 1.2);
+    this.sfx.thud();
+    this.hitStopT = 0.08;
+    this.shake = Math.max(this.shake, 0.3);
+    this.crowd.react('ooh', 1);
+    this.input.vibrate([20, 30, 20]);
+    this.sfx.ooh();
+  }
+
   // ------------------------------------------------------------ online
+
+  /** A friend decides for themselves what to fall for, but going hard the wrong way (or reaching) can drop them. */
+  private friendBites(kind: MoveKind, dir: THREE.Vector3) {
+    const p = this.user;
+    const def = this.cpu;
+    if (Math.hypot(def.pos.x - p.pos.x, def.pos.z - p.pos.z) > 1.3) return;
+    const reaching = def.mode === 'steal';
+    if (def.mode !== 'move' && def.mode !== 'crouch' && !reaching) return;
+    if (!reaching && def.vel.x * dir.x + def.vel.z * dir.z > -1) return;
+    const combo = 1 + 0.45 * Math.max(0, this.combo[0] - 1);
+    if (Math.random() >= Math.min(0.5, ANKLES_ONLINE * MOVES[kind].ankles * combo)) return;
+    this.net!.send({ t: 'ankles' });
+    this.breakAnkles(def);
+  }
+
+  /** The score and box score, host first. */
+  private tally(): { score: [number, number]; box: number[] } {
+    const order: Side[] = this.net!.isHost ? [0, 1] : [1, 0];
+    return { score: [this.score[order[0]], this.score[order[1]]], box: order.flatMap((s) => BOX_KEYS.map((k) => this.box[s][k])) };
+  }
+
+  /** Guest: take the host's numbers, so the two screens can't drift apart. */
+  private takeTally(t: { score: [number, number]; box: number[] }) {
+    this.score = [t.score[1], t.score[0]];
+    for (const s of [0, 1] as Side[]) BOX_KEYS.forEach((k, i) => (this.box[s][k] = t.box[(1 - s) * BOX_KEYS.length + i]));
+  }
+
+  /** My hands are on their shot. Hold the ball there until they confirm it. */
+  private claimBlock(style: ShotStyle) {
+    this.claimed = true;
+    this.claimT = CLAIM_TIME;
+    this.heldFlight = 0;
+    this.net!.send({ t: 'block', p: pack3(this.ball.pos), v: pack3(this.swatVel(style, this.user, true)) });
+  }
+
+  /** The block didn't count: the shot goes on, caught up to where it should be. */
+  private letFly() {
+    this.claimT = 0;
+    for (let t = Math.min(CLAIM_TIME, this.heldFlight); t > 0 && this.ball.state === 'flight'; t -= 1 / 60) this.ball.update(1 / 60);
+    this.heldFlight = 0;
+  }
+
+  /** The friend says they got a hand on my shot. It counts unless the ball already got there. */
+  private friendBlocks(at: [number, number, number], v: [number, number, number]) {
+    const inHand = this.phase === 'live' && this.handler === 0 && this.user.finish?.phase === 'fly';
+    const inAir = this.phase === 'shot' && this.shot?.shooter === 0 && this.shot.style !== 'dunk' && this.ball.state === 'flight' && !this.touched;
+    if (!inHand && !inAir) return this.net!.send({ t: 'no', what: 'block' });
+    this.net!.send({ t: 'blocked', p: at, v });
+    const label = inHand ? this.stuff(0) : null;
+    this.ball.pos.set(...at);
+    this.swat(0, this.cpu, label, new THREE.Vector3(...v));
+  }
 
   private sendShot(plan: Pick<ShotPlan, 'segs' | 'exitVel'>, points: 1 | 2, timing: Timing, style: ShotStyle, label = '') {
     this.net?.send({ t: 'shot', segs: packSegs(plan.segs), exit: plan.exitVel && pack3(plan.exitVel), points, timing, style, label });
@@ -1594,6 +1777,7 @@ export class Game {
       f: Math.round(u.facing * 100) / 100,
       m: [Math.round(m.x * 100) / 100, Math.round(m.y * 100) / 100],
       h: this.input.actionHeld,
+      c: u.mode === 'crouch',
       ...(loose ? { b: [pack3(this.ball.pos), pack3(this.ball.vel)] } : {}),
     });
     this.hud.setDelay(this.net!.delay);
@@ -1606,7 +1790,18 @@ export class Game {
   private updateFriend(dt: number): boolean {
     const p = this.cpu;
     const s = this.friend;
-    if (!s) return p.update(dt, { x: 0, y: 0 });
+    // Frozen for the check, or hanging in the air while a block is confirmed.
+    if (!s || this.phase === 'check' || this.phase === 'over') return p.update(dt, { x: 0, y: 0 });
+    if (p.finish && p.hasBall) {
+      if (this.claimT > 0) return false;
+      // At the rim on our screen: wait up there for word of the slam. Too late to block it now.
+      if (p.mode === 'dunk' && p.finish.phase === 'fly' && p.finish.u > 0.96) {
+        this.claimed = true;
+        return false;
+      }
+    }
+    if (s.c && p.mode === 'move' && !p.hasBall) p.startCrouch();
+    else if (!s.c && p.mode === 'crouch') p.mode = 'move';
     this.friendAge += dt;
     const quiet = this.friendAge > 0.5; // nothing heard lately: stop running
     const hit = p.update(dt, quiet ? { x: 0, y: 0 } : { x: s.m[0], y: s.m[1] });
@@ -1617,7 +1812,7 @@ export class Game {
     const k = Math.hypot(ex, ez) > 2.5 ? 1 : damp(9, dt);
     p.pos.x += ex * k;
     p.pos.z += ez * k;
-    if (p.mode === 'move' && !p.dribble) p.facing = lerpAngle(p.facing, s.f, damp(10, dt));
+    if (p.mode !== 'stagger' && !p.dribble) p.facing = lerpAngle(p.facing, s.f, damp(10, dt));
     p.keepInBounds();
     p.sync();
     return hit;
@@ -1627,6 +1822,8 @@ export class Game {
   receive(msg: GameMsg) {
     if (!this.net) return;
     const p = this.cpu;
+    // Their clock can run a hair ahead of ours out of a check.
+    if (this.phase === 'check' && this.handler === 1 && (msg.t === 'windup' || msg.t === 'move' || msg.t === 'finish')) this.phase = 'live';
     switch (msg.t) {
       case 's':
         this.friend = msg;
@@ -1645,8 +1842,11 @@ export class Game {
         if (this.handler !== 1) break;
         p.pos.set(msg.p[0], 0, msg.p[1]);
         p.keepInBounds();
-        p.startFinish(msg.kind, msg.style, msg.turn);
+        p.startFinish(msg.kind, msg.style, msg.turn, SLOW_DUNK);
         if (msg.kind === 'dunk') {
+          // We see it late, so play it faster: a block has to get back to them before the slam.
+          const f = p.finish!;
+          f.time = Math.max(f.time / SLOW_DUNK, f.time - 2 * this.net.delay);
           this.sfx.takeoff();
           this.fx.burst('dust', p.pos, 9, 0.9);
         } else {
@@ -1654,32 +1854,114 @@ export class Game {
           this.meter = 0;
           this.overHold = 0;
           this.sfx.jump();
+          this.sfx.tell();
         }
+        this.claimed = false;
         break;
       case 'shot':
         if (this.handler === 1) this.friendShot(msg);
         break;
       case 'ball':
         // Only the host hands out the ball.
-        if (!this.net.isHost) this.pickUp(msg.host ? 1 : 0);
+        if (this.net.isHost) break;
+        // Our copy of a miss may still be on its way down.
+        if (this.phase === 'shot' && this.shot) this.coolOff(this.shot.shooter);
+        this.pickUp(msg.host ? 1 : 0);
+        break;
+      case 'jump':
+        if (p.mode === 'stagger' || p.hasBall) break;
+        p.startBlock(msg.high);
+        this.sfx.jump();
+        break;
+      case 'swipe':
+        if (p.mode === 'stagger' || p.hasBall) break;
+        p.startSteal();
+        this.sfx.swipe();
+        break;
+      case 'steal': {
+        const u = this.user;
+        const near = Math.hypot(u.pos.x - p.pos.x, u.pos.z - p.pos.z) < 2.6;
+        // Already going up with it: too late.
+        if (this.phase !== 'live' || this.handler !== 0 || u.mode !== 'move' || !near) {
+          this.net.send({ t: 'no', what: 'steal' });
+          break;
+        }
+        const vel = this.pokeVel(p, u);
+        this.net.send({ t: 'stolen', p: pack3(this.ball.pos), v: pack3(vel) });
+        this.poke(1, vel);
+        break;
+      }
+      case 'stolen':
+        if (this.handler !== 1) break;
+        this.ball.pos.set(...msg.p);
+        this.poke(0, new THREE.Vector3(...msg.v));
+        break;
+      case 'block':
+        this.friendBlocks(msg.p, msg.v);
+        break;
+      case 'blocked': {
+        this.claimT = 0;
+        const label = this.handler === 1 && p.finish ? this.stuff(1) : null;
+        if (!this.shot) break;
+        this.ball.pos.set(...msg.p);
+        this.swat(1, this.user, label, new THREE.Vector3(...msg.v));
+        break;
+      }
+      case 'no':
+        if (msg.what === 'block') this.letFly();
+        else this.user.slowT = 0.45;
+        break;
+      case 'ankles':
+        if (!this.user.airborne && this.handler === 1) this.breakAnkles(this.user);
+        break;
+      case 'clock':
+        if (this.handler === 1 && (this.phase === 'live' || this.phase === 'check')) this.violation();
+        break;
+      case 'check':
+        if (this.net.isHost) break;
+        this.takeTally(msg);
+        this.winner = null;
+        this.setupCheck(msg.host ? 1 : 0);
+        break;
+      case 'over':
+        if (this.net.isHost || this.phase === 'over') break;
+        this.takeTally(msg);
+        this.finish(this.score[0] > this.score[1] ? 0 : 1);
         break;
     }
+  }
+
+  private coolOff(side: Side) {
+    this.streak[side] = 0;
+    if (this.onFire[side]) this.setFire(side, false);
   }
 
   /** Their shot, exactly as it left their hands: same arc, same result. */
   private friendShot(msg: ShotMsg) {
     const p = this.cpu;
     const plan = { segs: unpackSegs(msg.segs), exitVel: msg.exit && new THREE.Vector3(...msg.exit) };
-    if (msg.style === 'dunk') return this.slamDown(1, plan, msg.label || 'SLAM!', false);
+    if (msg.style === 'dunk') {
+      const poster = msg.label === 'POSTERIZED!';
+      if (poster) {
+        this.user.stagger(1.5, true);
+        this.fx.burst('dust', this.user.pos, 16, 1.3);
+        this.sfx.thud();
+      }
+      return this.slamDown(1, plan, msg.label || 'SLAM!', poster);
+    }
+    const contested = this.contest > 0.5;
     this.ball.launch(plan.segs, plan.exitVel);
     if (msg.style === 'jump') p.startShot();
     p.hasBall = false;
     this.handler = null;
     this.windupBy = null;
     this.phase = 'shot';
+    this.touched = false;
     this.flightT = 0;
     this.shot = { shooter: 1, points: msg.points, timing: msg.timing, style: msg.style };
     this.box[1].attempts++;
+    if (msg.points === 2) this.box[1].twoAttempts++;
+    if (contested) this.hud.popup('GOOD CONTEST', p.pos.clone().setY(2.6), 'make');
     if (msg.timing === 'perfect') this.fx.burst('sparkle', this.ball.pos, 10, 0.7);
     this.sfx.release();
   }

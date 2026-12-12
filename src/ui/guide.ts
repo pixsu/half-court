@@ -1,5 +1,5 @@
 /** What you're doing right now decides which controls are worth showing. */
-export type GuideContext = 'attack' | 'defend' | 'loose' | 'friend';
+export type GuideContext = 'attack' | 'defend' | 'loose';
 
 /** The row that matters this instant, optionally with a better label. */
 export interface GuideCue {
@@ -47,10 +47,6 @@ const KEYBOARD: Record<GuideContext, Page> = {
     title: 'LOOSE BALL',
     rows: [{ id: 'move', keys: ['W', 'A', 'S', 'D'], label: 'RUN TO THE BALL' }],
   },
-  friend: {
-    title: "FRIEND'S BALL",
-    rows: [{ id: 'move', keys: ['W', 'A', 'S', 'D'], label: 'GET THE REBOUND' }],
-  },
 };
 
 const TOUCH: Record<GuideContext, Page> = {
@@ -75,10 +71,6 @@ const TOUCH: Record<GuideContext, Page> = {
   loose: {
     title: 'LOOSE BALL',
     rows: [{ id: 'move', keys: ['STICK'], label: 'RUN TO THE BALL' }],
-  },
-  friend: {
-    title: "FRIEND'S BALL",
-    rows: [{ id: 'move', keys: ['STICK'], label: 'GET THE REBOUND' }],
   },
 };
 

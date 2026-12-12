@@ -118,7 +118,8 @@ export class Menu {
     $('pause-score').textContent = text;
   }
 
-  showResult(r: Result, news: RecordNews) {
+  /** `news`: your record against the CPU, or a line to show instead (online). */
+  showResult(r: Result, news: RecordNews | string) {
     const won = r.winner === 0;
     const title = $('result-title');
     title.textContent = won ? 'YOU WIN!' : `${this.rival} WINS`;
@@ -127,7 +128,7 @@ export class Menu {
 
     const tags = $('result-tags');
     tags.replaceChildren(
-      ...news.tags.map((t) => {
+      ...(typeof news === 'string' ? [] : news.tags).map((t) => {
         const el = document.createElement('span');
         el.className = 'tag';
         el.textContent = t;
@@ -159,8 +160,17 @@ export class Menu {
         return tr;
       }),
     );
-    $('result-record').textContent = `VS ${this.difficulty.toUpperCase()} CPU: ${recordLine(news.record)}`;
+    $('result-record').textContent = typeof news === 'string' ? news : `VS ${this.difficulty.toUpperCase()} CPU: ${recordLine(news.record)}`;
+    this.setAgain(typeof news === 'string' ? 'REMATCH' : 'PLAY AGAIN');
     this.show('result');
+  }
+
+  /** The results' main button, and what's happening with a rematch. */
+  setAgain(label: string, waiting = false, line = '') {
+    const b = $<HTMLButtonElement>('btn-again');
+    b.textContent = label;
+    b.disabled = waiting;
+    if (line) $('result-record').textContent = line;
   }
 
   /** Refresh the title screen's difficulty buttons and record line. */

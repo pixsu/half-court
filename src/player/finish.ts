@@ -30,7 +30,7 @@ const GROUND_G = 9.8;
 export class Finish {
   phase: 'fly' | 'hang' | 'drop' = 'fly';
   t = 0;
-  readonly time: number;
+  time: number;
   lift = 0;
   /** Set on the frame the dunk reaches the rim; the game reads and clears it. */
   slamNow = false;
