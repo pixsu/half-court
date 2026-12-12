@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1b1d33" />
+    <title>Half Court</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23e8742a' stroke='%23151520' stroke-width='2'/%3E%3Cpath d='M2 16h28M16 2v28M6 6q8 10 0 20M26 6q-8 10 0 20' fill='none' stroke='%23151520' stroke-width='1.6'/%3E%3C/svg%3E"
+    />
+    <meta name="description" content="A 1v1 street basketball game for the browser. Move, shoot and break ankles." />
+    <meta property="og:title" content="Half Court" />
+    <meta property="og:description" content="A 1v1 street basketball game for the browser. Move, shoot and break ankles." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://pixsu.github.io/half-court/" />
+  </head>
+  <body class="mode-practice in-menu">
+    <div id="app">
+      <canvas id="game"></canvas>
+
+      <div id="hud">
+        <div class="panel stats only-practice">
+          <div class="title">SHOOT-AROUND</div>
+          <div class="row"><span>MADE</span><b id="st-made">0/0</b></div>
+          <div class="row"><span>PCT</span><b id="st-pct">--</b></div>
+          <div class="row"><span>POINTS</span><b id="st-pts">0</b></div>
+          <div class="row"><span>STREAK</span><b id="st-streak">0</b></div>
+          <div class="row dim"><span>BEST</span><b id="st-best">0</b></div>
+        </div>
+        <div class="chips">
+          <div id="zone" class="chip">1 PT</div>
+          <div id="clear" class="chip warn" hidden>CLEAR THE BALL</div>
+          <div id="defense" class="chip def" hidden>DEFENSE</div>
+          <div id="fire" class="chip fire" hidden>ON FIRE</div>
+        </div>
+        <button id="btn-defender" class="chip only-practice" type="button">
+          DEFENDER: <b id="defender-state">OFF</b><span class="kb-only"> (G)</span>
+        </button>
+      </div>
+
+      <div id="scoreboard" class="only-versus">
+        <div id="team-you" class="team you">
+          <span class="name">YOU</span><b id="sc-you">0</b>
+        </div>
+        <div id="sc-clock" class="clock hidden"></div>
+        <div id="team-cpu" class="team cpu">
+          <b id="sc-cpu">0</b><span class="name">CPU</span>
+        </div>
+        <div class="to11">FIRST TO 11</div>
+      </div>
+
+      <button id="btn-menu" type="button" aria-label="Menu">II</button>
+
+      <div id="meter" class="meter" hidden>
+        <div class="meter-track">
+          <div class="meter-green"></div>
+          <div class="meter-fill"></div>
+          <div class="meter-mark"></div>
+        </div>
+      </div>
+
+      <div id="shot-tell" hidden>!</div>
+
+      <div id="energy" hidden><div id="energy-fill"></div></div>
+
+      <div id="popups"></div>
+      <div id="banner"></div>
+      <div id="hint"></div>
+
+      <div id="guide"></div>
+
+      <div id="touch" hidden>
+        <div id="joy-zone">
+          <div id="joy-base"><div id="joy-knob"></div></div>
+        </div>
+        <div id="act-zone">
+          <button id="btn-shoot" type="button" tabindex="-1">SHOOT</button>
+        </div>
+      </div>
+
+      <div id="menu" class="overlay">
+        <!-- Title -->
+        <section class="screen" data-screen="title">
+          <div class="logo">
+            <span class="logo-small">STREET 1V1</span>
+            <span class="logo-big">HALF COURT</span>
+          </div>
+          <div class="menu-buttons">
+            <button id="btn-versus" class="btn primary" type="button">PLAY 1V1</button>
+            <button id="btn-practice" class="btn" type="button">SHOOT-AROUND</button>
+            <div class="btn-pair">
+              <button class="btn" data-go="look" type="button">MY PLAYER</button>
+              <button class="btn" data-go="map" type="button">MAPS</button>
+            </div>
+          </div>
+          <div class="difficulty">
+            <span>CPU</span>
+            <button class="diff" data-diff="easy" type="button">EASY</button>
+            <button class="diff active" data-diff="normal" type="button">NORMAL</button>
+            <button class="diff" data-diff="hard" type="button">HARD</button>
+          </div>
+          <div id="title-record" class="record-line"></div>
+          <div class="menu-row">
+            <button class="btn small" data-go="howto" type="button">HOW TO PLAY</button>
+            <button class="btn small" data-go="settings" type="button">SETTINGS</button>
+          </div>
+        </section>
+
+        <!-- Pause -->
+        <section class="screen" data-screen="pause" hidden>
+          <div class="screen-title">PAUSED</div>
+          <div id="pause-score" class="record-line"></div>
+          <div class="menu-buttons">
+            <button id="btn-resume" class="btn primary" type="button">RESUME</button>
+            <button id="btn-restart" class="btn" type="button">RESTART</button>
+            <div class="btn-pair">
+              <button class="btn" data-go="look" type="button">MY PLAYER</button>
+              <button class="btn" data-go="map" type="button">MAPS</button>
+            </div>
+          </div>
+          <div class="menu-row">
+            <button class="btn small" data-go="howto" type="button">HOW TO PLAY</button>
+            <button class="btn small" data-go="settings" type="button">SETTINGS</button>
+          </div>
+          <button id="btn-quit" class="link" type="button">QUIT TO TITLE</button>
+        </section>
+
+        <!-- Results -->
+        <section class="screen" data-screen="result" hidden>
+          <div id="result-title" class="screen-title"></div>
+          <div id="result-score" class="result-score"></div>
+          <div id="result-tags" class="tags"></div>
+          <table class="box">
+            <thead>
+              <tr><th></th><th id="result-you" class="you">YOU</th><th id="result-cpu" class="cpu">CPU</th></tr>
+            </thead>
+            <tbody id="result-box"></tbody>
+          </table>
+          <div id="result-record" class="record-line"></div>
+          <div class="menu-buttons">
+            <button id="btn-again" class="btn primary" type="button">PLAY AGAIN</button>
+            <button id="btn-to-title" class="btn" type="button">TITLE</button>
+          </div>
+        </section>
+
+        <!-- My player -->
+        <section class="screen look" data-screen="look" hidden>
+          <div id="look-stage" class="look-stage"><span>DRAG TO TURN</span></div>
+          <div class="look-panel">
+            <div class="screen-title">MY PLAYER</div>
+            <div id="look-tabs" class="look-tabs" role="tablist"></div>
+            <div id="look-rows" class="look-rows"></div>
+            <div class="look-actions">
+              <button id="look-random" class="btn small" type="button">RANDOM</button>
+              <button id="look-reset" class="btn small" type="button">RESET</button>
+              <button class="btn small primary" data-back type="button">DONE</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Maps -->
+        <section class="screen maps" data-screen="map" hidden>
+          <div class="map-panel">
+            <div id="map-name" class="screen-title"></div>
+            <div id="map-tagline" class="record-line"></div>
+            <div id="map-list" class="map-list"></div>
+            <button class="btn primary" data-back type="button">DONE</button>
+          </div>
+        </section>
+
+        <!-- Settings -->
+        <section class="screen" data-screen="settings" hidden>
+          <div class="screen-title">SETTINGS</div>
+          <div class="settings-list">
+            <label class="setting">
+              <span>SOUND</span>
+              <input id="set-sfx" type="range" min="0" max="100" step="5" />
+              <b id="set-sfx-val"></b>
+            </label>
+            <label class="setting">
+              <span>MUSIC</span>
+              <input id="set-music" type="range" min="0" max="100" step="5" />
+              <b id="set-music-val"></b>
+            </label>
+            <div class="setting">
+              <span>SCREEN SHAKE</span>
+              <button id="set-shake" class="toggle" type="button"></button>
+            </div>
+            <div class="setting">
+              <span>SHOW CONTROLS</span>
+              <button id="set-guide" class="toggle" type="button"></button>
+            </div>
+            <div class="setting touch-only-flex">
+              <span>LEFT-HANDED</span>
+              <button id="set-lefty" class="toggle" type="button"></button>
+            </div>
+            <div class="setting touch-only-flex" id="row-haptics">
+              <span>VIBRATION</span>
+              <button id="set-haptics" class="toggle" type="button"></button>
+            </div>
+            <div class="setting touch-only-flex" id="row-fullscreen">
+              <span>FULLSCREEN</span>
+              <button id="set-fullscreen" class="toggle" type="button"></button>
+            </div>
+          </div>
+          <button class="btn back" data-back type="button">BACK</button>
+        </section>
+
+        <!-- How to play -->
+        <section class="screen" data-screen="howto" hidden>
+          <div class="screen-title">HOW TO PLAY</div>
+          <div class="pages">
+            <article class="page">
+              <h3>THE GAME</h3>
+              <svg class="art" viewBox="0 0 200 110" aria-hidden="true">
+                <rect x="2" y="2" width="196" height="106" rx="6" fill="#1f3a4a" stroke="#f4efe4" stroke-width="2" />
+                <path d="M30 2 V40 A70 70 0 0 0 170 40 V2" fill="#2a5468" stroke="#f4efe4" stroke-width="2" />
+                <rect x="78" y="2" width="44" height="40" fill="#c8432e" stroke="#f4efe4" stroke-width="2" />
+                <circle cx="100" cy="12" r="5" fill="none" stroke="#ff8a2a" stroke-width="2.5" />
+                <text x="100" y="66" class="art-big">1</text>
+                <text x="100" y="98" class="art-big gold">2</text>
+                <text x="22" y="98" class="art-big gold">2</text>
+                <text x="178" y="98" class="art-big gold">2</text>
+              </svg>
+              <ul>
+                <li><b>1 point</b> inside the arc, <b>2</b> beyond it.</li>
+                <li><b>First to 11</b>, and you have to win by 2.</li>
+                <li><b>Make it, take it</b>: score and you keep the ball.</li>
+                <li>Every possession starts with a <b>check</b> at the top.</li>
+                <li>After a defensive rebound inside the arc, <b>clear it</b>: dribble out past the arc first.</li>
+                <li><b>12-second</b> shot clock.</li>
+              </ul>
+            </article>
+            <article class="page" hidden>
+              <h3>SHOOTING</h3>
+              <svg class="art" viewBox="0 0 200 110" aria-hidden="true">
+                <rect x="88" y="8" width="24" height="94" rx="4" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <rect x="90" y="22" width="20" height="14" fill="#3fdc6a" />
+                <rect x="90" y="40" width="20" height="60" fill="#ffd23f" />
+                <line x1="84" y1="29" x2="116" y2="29" stroke="#fff" stroke-width="2" stroke-dasharray="3 2" />
+                <text x="118" y="33" class="art-small start">◀ LET GO</text>
+                <text x="82" y="74" class="art-small end">HOLD ▲</text>
+              </svg>
+              <ul>
+                <li class="kb-only-li"><b>Hold Space</b> to fill the meter. Let go in the <b>green</b>.</li>
+                <li class="touch-only-li"><b>Hold the right side</b> of the screen to fill the meter. Let go in the <b>green</b>.</li>
+                <li>Early comes up short, late goes long. Green is a swish.</li>
+                <li>The green <b>shrinks with distance</b>, and when a defender is in your face (the meter turns red).</li>
+                <li>Make 3 in a row and you're <b>ON FIRE</b>: a bigger green until you miss.</li>
+              </ul>
+            </article>
+            <article class="page" hidden>
+              <h3>AT THE RIM</h3>
+              <svg class="art" viewBox="0 0 200 110" aria-hidden="true">
+                <rect x="132" y="6" width="5" height="42" fill="#f4efe4" />
+                <rect x="104" y="40" width="28" height="4" fill="#ff8a2a" />
+                <path d="M106 44 l4 20 M114 44 l0 20 M122 44 l-4 20 M130 44 l-6 20" stroke="#d9dde3" stroke-width="1.5" />
+                <path d="M22 98 Q60 20 108 26" fill="none" stroke="#ffd23f" stroke-width="3" stroke-dasharray="5 4" />
+                <circle cx="114" cy="26" r="9" fill="#e8742a" stroke="#151520" stroke-width="2" />
+                <text x="58" y="104" class="art-small gold start">RUN AT IT + SHOOT</text>
+              </svg>
+              <ul>
+                <li><b>Dunk</b>: press shoot while running at the rim with a clear path.</li>
+                <li><b>Keep holding</b> to hang on the rim.</li>
+                <li><b>Layup</b>: the same press when you're slower, tired or guarded. Let go in its <b>big green</b>.</li>
+                <li>Shoot straight out of a <b>spin</b> for a 360.</li>
+                <li>Dunks cost <b>energy</b>, are worth <b>1 point</b>, and can be <b>blocked</b>. Jump too late and you're on the poster.</li>
+              </ul>
+            </article>
+            <article class="page" hidden>
+              <h3>DEFENSE</h3>
+              <svg class="art" viewBox="0 0 200 110" aria-hidden="true">
+                <circle cx="60" cy="55" r="30" fill="#2a56c2" stroke="#9cc2ff" stroke-width="3" />
+                <text x="60" y="52" class="art-small" fill="#fff">TAP</text>
+                <text x="60" y="66" class="art-small" fill="#fff">STEAL</text>
+                <circle cx="145" cy="55" r="30" fill="#2a56c2" stroke="#9cc2ff" stroke-width="3" />
+                <text x="145" y="52" class="art-big gold">!</text>
+                <text x="145" y="70" class="art-small" fill="#fff">BLOCK</text>
+              </svg>
+              <ul>
+                <li>On defense the button turns <b>blue</b>.</li>
+                <li><b>Tap</b> to swipe at the dribble. Get close, and don't reach on a player sprinting past you.</li>
+                <li>When a <b>!</b> pops up over them they're shooting. <b>Press</b> right then to jump and block it. Be within a step.</li>
+                <li>Just staying close and in front <b>contests</b> the shot and makes them miss a lot more.</li>
+                <li>Stay <b>between them and the rim</b> and the rebound is usually yours.</li>
+              </ul>
+            </article>
+            <article class="page" hidden>
+              <h3>DRIBBLE MOVES</h3>
+              <svg class="art kb-only" viewBox="0 0 200 110" aria-hidden="true">
+                <rect x="87" y="18" width="26" height="26" rx="5" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <text x="100" y="35" class="art-small">I</text>
+                <rect x="55" y="48" width="26" height="26" rx="5" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <text x="68" y="65" class="art-small">J</text>
+                <rect x="87" y="48" width="26" height="26" rx="5" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <text x="100" y="65" class="art-small">K</text>
+                <rect x="119" y="48" width="26" height="26" rx="5" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <text x="132" y="65" class="art-small">L</text>
+                <text x="100" y="12" class="art-small gold">HESITATION</text>
+                <text x="50" y="65" class="art-small gold end">◀ CROSS</text>
+                <text x="150" y="65" class="art-small gold start">CROSS ▶</text>
+                <text x="100" y="88" class="art-small gold">STEP-BACK</text>
+                <text x="100" y="106" class="art-small">+ SHIFT: BEHIND THE BACK / SPIN</text>
+              </svg>
+              <svg class="art touch-only" viewBox="0 0 200 110" aria-hidden="true">
+                <circle cx="100" cy="52" r="23" fill="#d8492b" stroke="#ffd23f" stroke-width="2" />
+                <text x="100" y="55" class="art-small">FLICK</text>
+                <text x="100" y="12" class="art-small gold">HESITATION</text>
+                <text x="100" y="25" class="art-small gold">▲</text>
+                <text x="70" y="55" class="art-small gold end">CROSS ◀</text>
+                <text x="130" y="55" class="art-small gold start">▶ CROSS</text>
+                <text x="78" y="82" class="art-small end">BEHIND ◣</text>
+                <text x="122" y="82" class="art-small start">◢ BEHIND</text>
+                <text x="100" y="87" class="art-small gold">▼</text>
+                <text x="100" y="102" class="art-small gold">STEP-BACK</text>
+              </svg>
+              <ul>
+                <li><b>Crossover</b>: best when they're leaning the other way.</li>
+                <li><b>Behind the back</b>: slower, but almost impossible to steal.</li>
+                <li><b>Hesitation</b>: do it at speed. They freeze, you blow by.</li>
+                <li class="kb-only-li"><b>Step-back</b>: hop away from them, then shoot. Hold Space during it to go straight up.</li>
+                <li class="touch-only-li"><b>Step-back</b>: hop away from them, then shoot. Hold SHOOT during it to go straight up.</li>
+                <li class="kb-only-li"><b>Spin</b>: roll around a defender who's right on you. It goes the way you're steering.</li>
+                <li class="touch-only-li"><b>Spin</b>: draw a quick <b>half circle</b> when they're right on you.</li>
+              </ul>
+            </article>
+            <article class="page" hidden>
+              <h3>BEAT YOUR DEFENDER</h3>
+              <svg class="art" viewBox="0 0 200 110" aria-hidden="true">
+                <text x="100" y="20" class="art-small gold">CROSS ▸ HESI ▸ STEP-BACK</text>
+                <text x="100" y="52" class="art-big">COMBO ×3</text>
+                <rect x="40" y="72" width="120" height="12" rx="3" fill="#12131f" stroke="#f4efe4" stroke-width="2" />
+                <rect x="42" y="74" width="44" height="8" fill="#5fd0ff" />
+                <text x="100" y="102" class="art-small">ENERGY</text>
+              </svg>
+              <ul>
+                <li>Quickly reversing direction does a <b>simple crossover</b> too.</li>
+                <li><b>Chain different moves</b> for a combo. They bite harder, and sometimes hit the floor.</li>
+                <li>Every move costs <b>energy</b>. Run out and you're slow and easy to steal from.</li>
+                <li>Don't repeat yourself: the CPU <b>learns</b> and will read it.</li>
+                <li>Turn on the <b>defender</b> in shoot-around to practice.</li>
+              </ul>
+            </article>
+          </div>
+          <div class="pager">
+            <button id="page-prev" class="btn small" type="button" aria-label="Previous page">◀</button>
+            <div id="page-dots" class="dots"></div>
+            <button id="page-next" class="btn small" type="button" aria-label="Next page">▶</button>
+          </div>
+          <button class="btn back" data-back type="button">BACK</button>
+        </section>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
