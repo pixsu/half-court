@@ -5,15 +5,17 @@ import { Sfx } from './audio/sfx';
 import { damp, lerp } from './config';
 import { Game, type Mode } from './game/game';
 import { Input } from './input/input';
+import { Session, inviteLink, invitedCode, newCode, type EndReason, type Friend, type Role } from './net/session';
 import { addPracticeStreak, addResult, loadRecords } from './records';
 import { loadSettings, saveSettings, type Settings } from './settings';
-import { cpuLook, hudColor, loadLook, saveLook } from './player/look';
+import { cpuLook, friendLook, hudColor, loadLook, saveLook } from './player/look';
 import { loadNames, rivalName, saveNames } from './player/names';
 import { Hud } from './ui/hud';
+import { Invite } from './ui/invite';
 import { Locker } from './ui/locker';
 import { MapPicker } from './ui/mapPicker';
 import { Menu } from './ui/menu';
-import { loadMap, saveMap } from './world/maps';
+import { loadMap, saveMap, type MapId } from './world/maps';
 import { World } from './world/world';
 
 // ---------------------------------------------------------------- setup
@@ -123,6 +125,7 @@ const menu = new Menu(
   records,
   {
     play: (mode) => startGame(mode),
+    friend: () => hostGame(),
     resume,
     restart: () => startGame(currentMode),
     quit: toTitle,
@@ -144,11 +147,14 @@ const menu = new Menu(
 
 let look = loadLook();
 let names = loadNames();
+/** Online: the connection, and who's on the other end once they're in. */
+let session: Session | null = null;
+let friend: Friend | null = null;
 
 /** Dress and name the players, and match the scoreboard to them. */
 function applyLook() {
-  const cpu = cpuLook(look);
-  const rival = rivalName(names, menu.difficulty);
+  const cpu = friend ? friendLook(look, friend.look) : cpuLook(look);
+  const rival = friend ? friend.name || 'FRIEND' : rivalName(names, menu.difficulty);
   game.wear(look, cpu, names.you, rival);
   hud.setNames(names.you || 'YOU', rival);
   menu.setNames(names.you || 'YOU', rival);
@@ -164,11 +170,13 @@ const locker = new Locker(
     look = next;
     saveLook(look);
     applyLook();
+    session?.sayHello();
   },
   (next) => {
     names = next;
     saveNames(names);
     applyLook();
+    session?.sayHello();
   },
   () => {
     sfx.unlock();
@@ -179,14 +187,21 @@ const locker = new Locker(
 const mapPicker = new MapPicker(world.map, (id) => {
   sfx.unlock();
   sfx.tap();
-  saveMap(id);
+  if (friend) session?.send({ t: 'map', map: id });
+  else saveMap(id);
+  showMap(id);
+});
+
+function showMap(id: MapId) {
+  if (world.map === id) return;
   world.setMap(id);
   music.setPlace(id);
-});
+}
 
 /** Freeze the game behind a menu screen. */
 function enterMenu() {
-  game.paused = true;
+  // You can't freeze a friend, so online the game carries on behind the menu.
+  game.paused = !friend;
   hud.clearPopups();
   hud.hideMeter();
   document.body.classList.add('in-menu');
@@ -205,9 +220,12 @@ function savePracticeBest() {
 
 function syncPauseInfo() {
   menu.setPauseInfo(
-    currentMode === 'versus'
+    friend
+      ? `WARM-UP WITH ${friend.name || 'A FRIEND'}`
+      : currentMode === 'versus'
       ? `${names.you || 'YOU'} ${game.score[0]} - ${game.score[1]} ${rivalName(names, menu.difficulty)} · ${menu.difficulty.toUpperCase()}`
       : `SHOOT-AROUND · ${game.stats.made}/${game.stats.attempts} MADE · BEST RUN ${game.stats.best}`,
+    friend ? 'STILL PLAYING' : 'PAUSED',
   );
 }
 
@@ -250,6 +268,7 @@ function startGame(mode: Mode) {
   sfx.unlock();
   sfx.tap();
   savePracticeBest();
+  leaveOnline();
   currentMode = mode;
   resumable = true;
   leaveMenu();
@@ -262,9 +281,118 @@ function toTitle() {
   sfx.tap();
   savePracticeBest();
   resumable = false;
+  leaveOnline();
   enterMenu();
   menu.show('title');
 }
+
+// ---------------------------------------------------------------- play a friend
+
+const invite = new Invite({
+  join: () => joinGame(),
+  cancel: () => toTitle(),
+  tap: () => {
+    sfx.unlock();
+    sfx.tap();
+  },
+});
+
+function hostGame() {
+  sfx.unlock();
+  sfx.tap();
+  savePracticeBest();
+  const code = newCode();
+  invite.host(inviteLink(code));
+  menu.show('online');
+  connect('host', code);
+}
+
+function joinGame() {
+  const code = invitedCode();
+  if (!code) return toTitle();
+  invite.joining();
+  menu.show('online');
+  connect('guest', code);
+}
+
+/** This page was opened from an invite. */
+function checkInvite() {
+  if (!invitedCode()) return;
+  if (session) leaveOnline(true);
+  resumable = false;
+  enterMenu();
+  invite.invited();
+  menu.show('online');
+}
+window.addEventListener('hashchange', checkInvite);
+
+function connect(role: Role, code: string) {
+  session?.close();
+  session = new Session(role, code, () => ({ name: names.you, look, map: world.map }), {
+    status: (s) => invite.status(s),
+    joined: (f) => {
+      friend = f;
+      currentMode = 'online';
+      resumable = true;
+      if (role === 'guest') showMap(f.map); // meet on the host's court
+      mapPicker.show(world.map);
+      leaveMenu();
+      applyLook();
+      game.startOnline(session!);
+      updateCamera(0, true);
+      sfx.fire();
+    },
+    updated: (f) => {
+      friend = f;
+      applyLook();
+    },
+    map: (id) => {
+      showMap(id);
+      mapPicker.show(id);
+    },
+    away: (on) => hud.setHint(on && friend ? `${friend.name || 'YOUR FRIEND'} STEPPED AWAY` : ''),
+    game: (msg) => game.receive(msg),
+    ended: (reason) => friendGone(role, reason),
+  });
+}
+
+function friendGone(role: Role, reason: EndReason) {
+  const playing = friend !== null;
+  if (playing) backToCourt();
+  resumable = false;
+  enterMenu();
+  if (role === 'host' && reason !== 'offline') {
+    invite.friendGone(reason);
+  } else if (session && !session.over) {
+    invite.rejoining();
+  } else {
+    session = null;
+    invite.problem(reason, role === 'host' ? hostGame : joinGame);
+  }
+  menu.show('online');
+}
+
+/** The friend is off the court: your own map and rival again. */
+function backToCourt() {
+  friend = null;
+  currentMode = 'versus';
+  game.stopOnline();
+  showMap(loadMap());
+  mapPicker.show(world.map);
+  applyLook();
+}
+
+function leaveOnline(keepInvite = false) {
+  session?.close();
+  session = null;
+  if (friend) backToCourt();
+  if (!keepInvite && location.hash) history.replaceState(null, '', location.pathname + location.search);
+}
+
+// Closing the page: tell them, so they aren't left waiting.
+window.addEventListener('pagehide', (e) => {
+  if (!e.persisted) session?.close();
+});
 
 game.onGameOver = (r) => {
   resumable = false;
@@ -275,6 +403,8 @@ game.onGameOver = (r) => {
 
 // Switching apps or tabs pauses the game and silences it.
 document.addEventListener('visibilitychange', () => {
+  if (friend) session?.send({ t: 'away', on: document.hidden });
+  if (!document.hidden) session?.wake();
   if (document.hidden) pause();
   const ctx = sfx.context;
   if (ctx) void (document.hidden ? ctx.suspend() : ctx.resume());
@@ -345,6 +475,7 @@ let last = performance.now();
 updateCamera(0, true);
 enterMenu();
 menu.show('title');
+checkInvite();
 
 function frame(now: number) {
   const frameMs = now - last;

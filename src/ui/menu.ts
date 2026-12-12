@@ -3,10 +3,12 @@ import type { Result } from '../game/game';
 import { recordLine, type RecordNews, type Records } from '../records';
 import type { Settings } from '../settings';
 
-export type Screen = 'title' | 'pause' | 'result' | 'settings' | 'howto' | 'look' | 'map';
+export type Screen = 'title' | 'pause' | 'result' | 'settings' | 'howto' | 'look' | 'map' | 'online';
 
 export interface MenuActions {
   play(mode: 'versus' | 'practice'): void;
+  /** Invite a friend. */
+  friend(): void;
   resume(): void;
   restart(): void;
   quit(): void;
@@ -45,6 +47,7 @@ export class Menu {
     // Title
     $('btn-versus').addEventListener('click', () => this.actions.play('versus'));
     $('btn-practice').addEventListener('click', () => this.actions.play('practice'));
+    $('btn-friend').addEventListener('click', () => this.actions.friend());
     this.root.querySelectorAll<HTMLButtonElement>('.diff[data-diff]').forEach((b) =>
       b.addEventListener('click', () => {
         this.difficulty = b.dataset.diff as Difficulty;
@@ -110,7 +113,8 @@ export class Menu {
     $('result-cpu').textContent = rival;
   }
 
-  setPauseInfo(text: string) {
+  setPauseInfo(text: string, title = 'PAUSED') {
+    $('pause-title').textContent = title;
     $('pause-score').textContent = text;
   }
 
@@ -297,11 +301,12 @@ export class Menu {
         e.preventDefault();
         if (this.back()) return;
         if (this.screen === 'pause') this.actions.resume();
+        if (this.screen === 'online') $('online-cancel').click();
         return;
       }
       const focused = document.activeElement as HTMLElement | null;
       // Left / right belong to sliders and to the cursor in a text box.
-      const onSlider = focused instanceof HTMLInputElement;
+      const onSlider = focused instanceof HTMLInputElement && !focused.readOnly;
       if (this.screen === 'howto' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
         e.preventDefault();
         this.setPage(this.page + (e.code === 'ArrowRight' ? 1 : -1));

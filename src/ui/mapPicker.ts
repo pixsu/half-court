@@ -25,7 +25,7 @@ export class MapPicker {
     this.show(current);
   }
 
-  private show(id: MapId) {
+  show(id: MapId) {
     document.getElementById('map-name')!.textContent = MAPS[id].name;
     document.getElementById('map-tagline')!.textContent = MAPS[id].tagline;
     for (const [k, b] of this.chips) {

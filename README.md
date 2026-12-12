@@ -4,7 +4,7 @@ A 1v1 street basketball game for the browser, on desktop and phones. Easy to pic
 
 **Play it: https://pixsu.github.io/half-court/**
 
-**Status:** Beta. Full 1v1 games against a CPU with steals, blocks, contested shots, five dribble moves, dunks and layups, a player you can customize, five maps, and a shoot-around practice mode.
+**Status:** Beta. Full 1v1 games against a CPU with steals, blocks, contested shots, five dribble moves, dunks and layups, a player you can customize, five maps, and a shoot-around practice mode. Online with a friend: a shared warm-up for now, full games next.
 
 ## Rules (street 1v1)
 
@@ -86,6 +86,15 @@ The shoot button picks the finish from what you're doing (`finishFor` in `src/ga
 - **Settings:** sound and music volume, screen shake and on-screen controls on/off, and on phones left-handed controls, vibration and fullscreen.
 - Settings (`hc-settings`), records (`hc-records`) and CPU level (`hc-difficulty`) are saved in the browser's localStorage.
 
+## Play a friend
+
+- **PLAY A FRIEND** gives you a link. Your friend opens it, taps JOIN, and you're on the same court, each with your own look and name. Both of you need the page open.
+- **So far:** a warm-up. One shared ball, and you can both move, dribble, shoot, dunk and rebound. No score, steals or blocks yet.
+- Your own moves and shots happen on your device right away, so the green window feels the same as offline. Your friend sees them a moment later. The panel shows the delay.
+- If the line drops, the friend rejoins by itself. Opening the menu doesn't stop the game.
+- **How it connects:** PeerJS's free service introduces the two browsers, then they talk directly (WebRTC), falling back to PeerJS's free relay when a network blocks that. A direct connection means each device can see the other's IP address, so share links with people you know.
+- **Who decides what:** each player decides their own movement and shots, and the host decides who gets a loose ball (`src/net/`). Everything that arrives is checked before it's used (`parse` in `src/net/protocol.ts`). Raise `VERSION` there whenever the messages change.
+
 ## My player
 
 Open **MY PLAYER** from the title or pause menu. Drag the model to turn it.
@@ -145,7 +154,7 @@ On defense, the shoot button turns into the defense button.
 ```bash
 npm install
 npm run dev        # http://localhost:5173, also on your LAN for phone testing
-npm run build      # outputs dist/, static files, about 190 KB gzipped
+npm run build      # outputs dist/, static files, about 200 KB gzipped, plus 23 KB when you play a friend
 ```
 
 Every push to `main` builds the game and publishes it to GitHub Pages (`.github/workflows/deploy.yml`).
@@ -162,6 +171,7 @@ src/
   ball/          ball states, loose-ball physics, fire trail
   player/        blocky player model and procedural animation
   world/         court, hoop and net, fence, city, crowd, generated textures
+  net/           online: connection, invite codes, messages and checks
   fx/            particles: dust, confetti, sparks, flames
   input/         keyboard, mouse, touch stick and button
   audio/         generated sound effects, music and ambience (Web Audio, no files)
@@ -170,7 +180,7 @@ src/
   records.ts     saved win/loss records and highlights
 ```
 
-Everything visual and audio is generated in code. The only dependency is Three.js.
+Everything visual and audio is generated in code. The only dependencies are Three.js and PeerJS (online play).
 
 ## Roadmap
 
@@ -185,4 +195,5 @@ Everything visual and audio is generated in code. The only dependency is Three.j
 9. ~~Character customization~~
 10. ~~Maps~~
 11. ~~Names~~
-12. Beta (live, gathering feedback)
+12. Online 1v1: ~~connect and warm up together~~, then score, steals, blocks and rematches
+13. Beta (live, gathering feedback)

@@ -24,12 +24,13 @@
 
       <div id="hud">
         <div class="panel stats only-practice">
-          <div class="title">SHOOT-AROUND</div>
+          <div id="st-title" class="title">SHOOT-AROUND</div>
           <div class="row"><span>MADE</span><b id="st-made">0/0</b></div>
           <div class="row"><span>PCT</span><b id="st-pct">--</b></div>
           <div class="row"><span>POINTS</span><b id="st-pts">0</b></div>
           <div class="row"><span>STREAK</span><b id="st-streak">0</b></div>
           <div class="row dim"><span>BEST</span><b id="st-best">0</b></div>
+          <div class="row only-online"><span>DELAY</span><b id="st-delay">--</b></div>
         </div>
         <div class="chips">
           <div id="zone" class="chip">1 PT</div>
@@ -91,6 +92,7 @@
           </div>
           <div class="menu-buttons">
             <button id="btn-versus" class="btn primary" type="button">PLAY 1V1</button>
+            <button id="btn-friend" class="btn" type="button">PLAY A FRIEND</button>
             <button id="btn-practice" class="btn" type="button">SHOOT-AROUND</button>
             <div class="btn-pair">
               <button class="btn" data-go="look" type="button">MY PLAYER</button>
@@ -110,9 +112,22 @@
           </div>
         </section>
 
+        <!-- Play a friend -->
+        <section class="screen" data-screen="online" hidden>
+          <div id="online-title" class="screen-title"></div>
+          <p id="online-text" class="online-text" role="status"></p>
+          <input id="online-link" class="online-link" type="text" readonly aria-label="Invite link" />
+          <div class="menu-buttons">
+            <button id="online-main" class="btn primary" type="button"></button>
+            <button id="online-copy" class="btn" type="button">COPY LINK</button>
+            <button class="btn" data-go="look" type="button">MY PLAYER</button>
+          </div>
+          <button id="online-cancel" class="btn back" type="button">BACK</button>
+        </section>
+
         <!-- Pause -->
         <section class="screen" data-screen="pause" hidden>
-          <div class="screen-title">PAUSED</div>
+          <div id="pause-title" class="screen-title">PAUSED</div>
           <div id="pause-score" class="record-line"></div>
           <div class="menu-buttons">
             <button id="btn-resume" class="btn primary" type="button">RESUME</button>

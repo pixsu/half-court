@@ -19,6 +19,7 @@ export class Hud {
   private pts = $('st-pts');
   private streak = $('st-streak');
   private best = $('st-best');
+  private delay = $('st-delay');
   private zone = $('zone');
   private fire = $('fire');
   private clear = $('clear');
@@ -57,9 +58,12 @@ export class Hud {
     this.teamCpu.querySelector('.name')!.textContent = rival;
   }
 
-  setMode(mode: 'practice' | 'versus') {
+  setMode(mode: 'practice' | 'versus' | 'online') {
+    // The online warm-up keeps the shoot-around panel, with a few changes.
     document.body.classList.toggle('mode-versus', mode === 'versus');
-    document.body.classList.toggle('mode-practice', mode === 'practice');
+    document.body.classList.toggle('mode-practice', mode !== 'versus');
+    document.body.classList.toggle('mode-online', mode === 'online');
+    $('st-title').textContent = mode === 'online' ? 'WARM-UP' : 'SHOOT-AROUND';
     this.setClear(false);
     this.setShotTell(null);
     this.setDefense(false);
@@ -154,6 +158,12 @@ export class Hud {
     this.tell.hidden = !world;
     this.shootBtn.classList.toggle('block', !!world);
     if (!this.defense.hidden) this.shootBtn.textContent = world ? 'BLOCK' : 'STEAL';
+  }
+
+  /** Online: how long a message takes to reach the other player. */
+  setDelay(seconds: number) {
+    const text = seconds ? `${Math.round(seconds * 1000)} MS` : '--';
+    if (this.delay.textContent !== text) this.delay.textContent = text;
   }
 
   setHint(text: string) {

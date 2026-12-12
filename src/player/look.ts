@@ -164,6 +164,13 @@ export function cpuLook(you: PlayerLook): PlayerLook {
   return { ...LOOK_AWAY, jersey: 0xe24b3b, trim: 0x1e2335, shorts: 0x1e2335 };
 }
 
+/** A friend keeps their own look, with the CPU's uniform if your jerseys are too alike. */
+export function friendLook(you: PlayerLook, friend: PlayerLook): PlayerLook {
+  if (colorGap(you.jersey, friend.jersey) > 90) return friend;
+  const { jersey, trim, shorts } = cpuLook(you);
+  return { ...friend, jersey, trim, shorts };
+}
+
 /** A jersey color light enough to read as text on the dark HUD. */
 export function hudColor(c: number): string {
   let [r, g, b] = rgb(c) as unknown as number[];

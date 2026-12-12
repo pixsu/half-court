@@ -5,10 +5,11 @@ import { Ball, FireTrail, type BallEvent } from '../ball/ball';
 import { RIM_CENTER, clamp, clampToCourt, damp, distToRim, lerp, shotPoints } from '../config';
 import { Particles } from '../fx/particles';
 import type { Input } from '../input/input';
+import { pack2, pack3, packSegs, unpackSegs, type GameMsg, type ShotMsg, type StateMsg } from '../net/protocol';
 import { COMBO_WINDOW, MAX_COMBO, MAX_ENERGY, MOVES, MOVE_BUFFER, type MoveCmd, type MoveKind } from '../player/moves';
 import { AFTER_DUNK_ENERGY, DUNK_ENERGY, DUNK_RANGE, LAYUP_RANGE, type DunkStyle, type FinishKind } from '../player/finish';
 import { LOOK_AWAY, LOOK_HOME, type PlayerLook } from '../player/look';
-import { Player, type PlayerMode } from '../player/player';
+import { Player, lerpAngle, type PlayerMode } from '../player/player';
 import {
   FILL_TIME,
   GREEN_CENTER,
@@ -23,6 +24,7 @@ import {
   planLayup,
   planShot,
   planSlam,
+  type ShotPlan,
   type Timing,
 } from '../shot/shot';
 import type { GuideContext, GuideCue } from '../ui/guide';
@@ -30,8 +32,18 @@ import type { Hud } from '../ui/hud';
 import { Crowd } from '../world/crowd';
 import type { Hoop } from '../world/hoop';
 
-export type Mode = 'practice' | 'versus';
-type Side = 0 | 1; // 0 = you, 1 = CPU
+/** online: a friend in another browser stands where the CPU would. */
+export type Mode = 'practice' | 'versus' | 'online';
+type Side = 0 | 1; // 0 = you, 1 = CPU or friend
+
+/** The game's end of the connection to a friend. */
+export interface NetLink {
+  /** One of the two decides who gets a loose ball, so the screens never disagree. */
+  readonly isHost: boolean;
+  /** Seconds a message takes to arrive. */
+  readonly delay: number;
+  send(msg: GameMsg): void;
+}
 
 /**
  * check   ball checked at the top of the key, brief pause
@@ -92,6 +104,10 @@ const RIM_BLOCK_REACH = 0.7;
 const LAYUP_BLOCK_REACH = 0.58;
 /** A defender this close (m) to the slam can get dunked on. */
 const POSTER_RANGE = 1.05;
+/** Online: seconds between position updates. */
+const SEND_EVERY = 0.05;
+/** Online: the host sees the friend a little late, so the friend reaches further (m). */
+const FRIEND_REACH = 0.2;
 
 type ShotStyle = 'jump' | FinishKind;
 
@@ -155,6 +171,12 @@ export class Game {
   private lastDirT = 9;
   private defenseHintShown = false;
   private guideFor: GuideContext = 'attack';
+
+  /** Online: the connection, what the friend last told us, and how long ago (s). */
+  private net: NetLink | null = null;
+  private friend: StateMsg | null = null;
+  private friendAge = 0;
+  private sendT = 0;
 
   // Juice
   readonly fx = new Particles();
@@ -253,9 +275,39 @@ export class Game {
     }
   }
 
+  /** Warm up with a friend: one shared ball, no score yet. */
+  startOnline(net: NetLink) {
+    this.start('online', 'normal');
+    this.net = net;
+    this.friend = null;
+    this.sendT = 0;
+    this.cpu.speedMul = 1;
+    this.cpu.root.visible = true;
+    const x = net.isHost ? -1.5 : 1.5;
+    this.user.resetAt(x, 8, Math.PI);
+    this.cpu.resetAt(-x, 8, Math.PI);
+    this.giveBall(net.isHost ? 0 : 1);
+    this.hud.banner('WARM-UP', 'big', `YOU AND ${this.rival}`);
+  }
+
+  /** Back to the empty court behind the title. */
+  stopOnline() {
+    if (!this.net) return;
+    this.net = null;
+    this.friend = null;
+    this.mode = 'practice';
+    this.windupBy = null;
+    this.phase = 'live';
+    this.cpu.root.visible = this.cpuOn;
+    this.user.resetAt(0, 8, Math.PI);
+    this.giveBall(0);
+    this.hud.setHint('');
+    this.hud.setMode('practice');
+  }
+
   /** Is the CPU on the court? */
   private get cpuOn() {
-    return this.mode === 'versus' || this.defenderOn;
+    return this.mode === 'versus' || (this.mode === 'practice' && this.defenderOn);
   }
 
   /** Dress both players. `you` may be empty (no name set). */
@@ -347,7 +399,8 @@ export class Game {
     const dunker = this.dunker();
     const flair = dunker !== null && dunker.finish!.u > 0.45 && (dunker.finish!.style === 'spin360' || this.winsWith(dunker === this.user ? 0 : 1, 1));
     this.slowMoT = Math.max(0, this.slowMoT - realDt);
-    const slow = flair || this.slowMoT > 0 || (this.bigShot && this.phase === 'shot' && this.ball.pos.distanceTo(RIM_CENTER) < 1.8);
+    // (Online both clocks have to run at the same speed, so no slow motion.)
+    const slow = this.mode !== 'online' && (flair || this.slowMoT > 0 || (this.bigShot && this.phase === 'shot' && this.ball.pos.distanceTo(RIM_CENTER) < 1.8));
     this.zoom = lerp(this.zoom, this.players.some((p) => p.mode === 'dunk') ? 1 : 0, damp(this.zoom > 0.5 ? 3 : 6, realDt));
     this.timeScale = lerp(this.timeScale, slow ? 0.35 : 1, damp(slow ? 10 : 4, realDt));
     dt *= this.timeScale;
@@ -428,8 +481,8 @@ export class Game {
     const frozen = this.phase === 'check' || this.phase === 'over';
     const zero = { x: 0, y: 0 };
     const hit0 = this.user.update(dt, frozen ? zero : this.input.move);
-    const hit1 = this.cpuOn ? this.cpu.update(dt, frozen ? zero : this.ai.move) : false;
-    if (this.cpuOn) this.separate();
+    const hit1 = this.net ? this.updateFriend(dt) : this.cpuOn ? this.cpu.update(dt, frozen ? zero : this.ai.move) : false;
+    if (this.cpuOn || this.net) this.separate();
     this.head.copy(this.user.pos).setY(2.35 + this.user.lift);
 
     // Steal swipes connect a beat after they start.
@@ -444,11 +497,12 @@ export class Game {
 
     // Keep holding shoot to hang on the rim.
     if (this.user.finish) this.user.finish.holdOn = this.input.actionHeld;
-    if (this.cpu.finish) this.cpu.finish.holdOn = this.cpuHangs;
+    if (this.cpu.finish) this.cpu.finish.holdOn = this.net ? !!this.friend?.h : this.cpuHangs;
     for (const side of [0, 1] as Side[]) {
       const f = this.players[side].finish;
       if (!f?.slamNow) continue;
       f.slamNow = false;
+      if (this.net && side === 1) continue; // their screen says when it goes down
       if (this.handler === side) this.slam(side);
     }
 
@@ -468,7 +522,9 @@ export class Game {
       }
       const letGo = w === 0 ? !this.input.actionHeld : this.meter >= this.ai.targetM;
       // A layup has to leave the hand before the jump comes down.
-      if (letGo || this.overHold >= OVERHOLD_LIMIT || (layup && this.players[w].finish!.u > 0.96)) this.release(w);
+      if (this.net && w === 1) {
+        // They let go on their own screen, and we get the shot from there.
+      } else if (letGo || this.overHold >= OVERHOLD_LIMIT || (layup && this.players[w].finish!.u > 0.96)) this.release(w);
     }
 
     // Ball follows whoever has it
@@ -484,6 +540,7 @@ export class Game {
     this.ball.update(dt);
     this.checkBlock();
     this.updatePhase(dt);
+    if (this.net) this.sendState(realDt);
 
     const fireShooter = this.handler ?? this.shot?.shooter ?? null;
     if (fireShooter !== null && this.onFire[fireShooter] && (this.phase === 'shot' || this.windupBy !== null)) {
@@ -512,6 +569,7 @@ export class Game {
   private updateGuide(atRim: FinishKind | null) {
     let cue: GuideCue | null = null;
     if (this.mode === 'practice' || this.handler === 0) this.guideFor = 'attack';
+    else if (this.net) this.guideFor = this.handler === 1 ? 'friend' : 'loose';
     else if (this.handler === 1) this.guideFor = 'defend';
     else if (this.phase === 'loose' || (this.phase === 'shot' && this.flightT > 0.25)) this.guideFor = 'loose';
     if (this.guideFor === 'attack') {
@@ -569,7 +627,7 @@ export class Game {
         this.phaseT += dt;
         this.tryPickup();
         // Practice: the ball comes back to you if you don't chase it.
-        if (!versus && this.phase === 'loose' && this.ball.state === 'loose' && this.ball.looseTime > 1.4) {
+        if (this.mode === 'practice' && this.phase === 'loose' && this.ball.state === 'loose' && this.ball.looseTime > 1.4) {
           this.ball.returnTo(this.user.chestPoint(this.tmp));
         }
         break;
@@ -606,20 +664,23 @@ export class Game {
 
   private tryPickup() {
     if (this.ball.state !== 'loose' || this.ball.pos.y > 1.7) return;
+    if (this.net && !this.net.isHost) return; // the host decides
     const target = this.reachablePoint(this.tmp);
     let best: Side | null = null;
     let bestD = 99;
-    const sides: Side[] = this.mode === 'versus' ? [0, 1] : [0];
+    const sides: Side[] = this.mode === 'practice' ? [0] : [0, 1];
     for (const s of sides) {
       const p = this.players[s];
       if (p.airborne || p.mode === 'stagger' || this.fumbleT[s] > 0) continue;
       const d = Math.hypot(target.x - p.pos.x, target.z - p.pos.z);
-      if (d < bestD && d < (s === 0 && this.boxedOut ? BOX_OUT_RANGE : PICKUP_RANGE)) {
+      if (d < bestD && d < (s === 0 && this.boxedOut ? BOX_OUT_RANGE : PICKUP_RANGE + (this.net && s === 1 ? FRIEND_REACH : 0))) {
         bestD = d;
         best = s;
       }
     }
-    if (best !== null) this.pickUp(best);
+    if (best === null) return;
+    this.pickUp(best);
+    this.net?.send({ t: 'ball', host: best === 0 });
   }
 
   private pickUp(side: Side) {
@@ -657,6 +718,14 @@ export class Game {
     const nx = dx / d;
     const nz = dz / d;
     let wa = 0.5;
+    // Online each player gives way on their own screen.
+    if (this.net) {
+      a.pos.x -= nx * push * 0.5;
+      a.pos.z -= nz * push * 0.5;
+      a.keepInBounds();
+      a.sync();
+      return;
+    }
     // Someone flying to the rim doesn't get nudged off their path.
     if (a.finish || b.finish) wa = a.finish && b.finish ? 0.5 : a.finish ? 0 : 1;
     else if (spinner) wa = spinner === a ? 0.15 : 0.85;
@@ -739,6 +808,7 @@ export class Game {
       if (spun || (side === 0 && this.mode === 'practice' && Math.random() < 0.12)) style = 'spin360';
       p.startFinish('dunk', style, p.pos.x >= 0 ? 1 : -1, side === 1 ? 1.4 : 1);
       this.cpuHangs = side === 1 && Math.random() < 0.6;
+      this.net?.send({ t: 'finish', kind, style, turn: p.finish!.turn, p: pack2(p.pos) });
       this.sfx.takeoff();
       this.fx.burst('dust', p.pos, 9, 0.9);
       if (side === 0) this.input.vibrate(12);
@@ -746,6 +816,7 @@ export class Game {
     }
     if (kind === 'layup') {
       p.startFinish('layup');
+      this.net?.send({ t: 'finish', kind, style: 'one', turn: 1, p: pack2(p.pos) });
       this.windupBy = side;
       this.meter = 0;
       this.overHold = 0;
@@ -786,9 +857,13 @@ export class Game {
       this.slowMoT = 0.5;
     }
 
-    const plan = planSlam(this.ball.pos);
+    this.slamDown(side, planSlam(this.ball.pos), label, poster);
+  }
+
+  private slamDown(side: Side, plan: Pick<ShotPlan, 'segs' | 'exitVel'>, label: string, poster: boolean) {
+    if (side === 0) this.sendShot(plan, 1, 'perfect', 'dunk', label);
     this.ball.launch(plan.segs, plan.exitVel);
-    p.hasBall = false;
+    this.players[side].hasBall = false;
     this.handler = null;
     this.windupBy = null;
     this.phase = 'shot';
@@ -850,10 +925,11 @@ export class Game {
     this.contest = this.contestOn(side);
     this.width = this.baseWidth * (1 - CONTEST_SHRINK * this.contest);
     p.startWindup();
+    if (side === 0) this.net?.send({ t: 'windup' });
     if (side === 0) this.hud.showMeter(GREEN_CENTER, this.width, this.contest > 0.45);
     else {
       this.ai.pickRelease();
-      this.sfx.tell();
+      if (!this.net) this.sfx.tell();
     }
   }
 
@@ -869,6 +945,7 @@ export class Game {
     from.y += layup ? 0.05 : 0.3; // a jumper leaves at the top of the jump
     const plan = layup ? planLayup(from, m, outcome) : planShot(from, m, outcome);
     this.ball.launch(plan.segs, plan.exitVel);
+    if (side === 0) this.sendShot(plan, points, timing, layup ? 'layup' : 'jump');
     if (!layup) p.startShot();
     p.hasBall = false;
     this.handler = null;
@@ -1425,6 +1502,7 @@ export class Game {
     }
 
     p.startMove(kind, dir, turn, tiredOut);
+    if (side === 0) this.net?.send({ t: 'move', kind, d: pack2(dir), turn, tired: tiredOut });
     this.sinceMove[side] = 0;
     this.sfx.move(kind);
     this.fx.burst('dust', p.pos, kind === 'stepback' ? 8 : 5, 0.7);
@@ -1496,12 +1574,131 @@ export class Game {
     }
   }
 
+  // ------------------------------------------------------------ online
+
+  private sendShot(plan: Pick<ShotPlan, 'segs' | 'exitVel'>, points: 1 | 2, timing: Timing, style: ShotStyle, label = '') {
+    this.net?.send({ t: 'shot', segs: packSegs(plan.segs), exit: plan.exitVel && pack3(plan.exitVel), points, timing, style, label });
+  }
+
+  private sendState(realDt: number) {
+    this.sendT -= realDt;
+    if (this.sendT > 0) return;
+    this.sendT = SEND_EVERY;
+    const u = this.user;
+    const m = this.input.move;
+    const loose = this.net!.isHost && this.ball.state === 'loose';
+    this.net!.send({
+      t: 's',
+      p: pack2(u.pos),
+      v: pack2(u.vel),
+      f: Math.round(u.facing * 100) / 100,
+      m: [Math.round(m.x * 100) / 100, Math.round(m.y * 100) / 100],
+      h: this.input.actionHeld,
+      ...(loose ? { b: [pack3(this.ball.pos), pack3(this.ball.vel)] } : {}),
+    });
+    this.hud.setDelay(this.net!.delay);
+  }
+
+  /**
+   * The friend runs on this screen with their own steering, so they move
+   * smoothly between updates, and drifts toward where they really are.
+   */
+  private updateFriend(dt: number): boolean {
+    const p = this.cpu;
+    const s = this.friend;
+    if (!s) return p.update(dt, { x: 0, y: 0 });
+    this.friendAge += dt;
+    const quiet = this.friendAge > 0.5; // nothing heard lately: stop running
+    const hit = p.update(dt, quiet ? { x: 0, y: 0 } : { x: s.m[0], y: s.m[1] });
+    if (p.finish) return hit; // both screens fly the same path
+    const lead = quiet ? 0 : Math.min(0.2, this.friendAge + this.net!.delay);
+    const ex = s.p[0] + s.v[0] * lead - p.pos.x;
+    const ez = s.p[1] + s.v[1] * lead - p.pos.z;
+    const k = Math.hypot(ex, ez) > 2.5 ? 1 : damp(9, dt);
+    p.pos.x += ex * k;
+    p.pos.z += ez * k;
+    if (p.mode === 'move' && !p.dribble) p.facing = lerpAngle(p.facing, s.f, damp(10, dt));
+    p.keepInBounds();
+    p.sync();
+    return hit;
+  }
+
+  /** Something happened on the friend's screen. */
+  receive(msg: GameMsg) {
+    if (!this.net) return;
+    const p = this.cpu;
+    switch (msg.t) {
+      case 's':
+        this.friend = msg;
+        this.friendAge = 0;
+        if (msg.b && !this.net.isHost && this.ball.state === 'loose') this.nudgeBall(msg.b);
+        break;
+      case 'windup':
+        if (this.handler === 1) this.startWindup(1);
+        break;
+      case 'move':
+        if (this.handler !== 1) break;
+        this.doMove(1, msg.kind, new THREE.Vector3(msg.d[0], 0, msg.d[1]).clampLength(0, 1), msg.turn);
+        p.tired = msg.tired;
+        break;
+      case 'finish':
+        if (this.handler !== 1) break;
+        p.pos.set(msg.p[0], 0, msg.p[1]);
+        p.keepInBounds();
+        p.startFinish(msg.kind, msg.style, msg.turn);
+        if (msg.kind === 'dunk') {
+          this.sfx.takeoff();
+          this.fx.burst('dust', p.pos, 9, 0.9);
+        } else {
+          this.windupBy = 1;
+          this.meter = 0;
+          this.overHold = 0;
+          this.sfx.jump();
+        }
+        break;
+      case 'shot':
+        if (this.handler === 1) this.friendShot(msg);
+        break;
+      case 'ball':
+        // Only the host hands out the ball.
+        if (!this.net.isHost) this.pickUp(msg.host ? 1 : 0);
+        break;
+    }
+  }
+
+  /** Their shot, exactly as it left their hands: same arc, same result. */
+  private friendShot(msg: ShotMsg) {
+    const p = this.cpu;
+    const plan = { segs: unpackSegs(msg.segs), exitVel: msg.exit && new THREE.Vector3(...msg.exit) };
+    if (msg.style === 'dunk') return this.slamDown(1, plan, msg.label || 'SLAM!', false);
+    this.ball.launch(plan.segs, plan.exitVel);
+    if (msg.style === 'jump') p.startShot();
+    p.hasBall = false;
+    this.handler = null;
+    this.windupBy = null;
+    this.phase = 'shot';
+    this.flightT = 0;
+    this.shot = { shooter: 1, points: msg.points, timing: msg.timing, style: msg.style };
+    this.box[1].attempts++;
+    if (msg.timing === 'perfect') this.fx.burst('sparkle', this.ball.pos, 10, 0.7);
+    this.sfx.release();
+  }
+
+  /** Guest: a loose ball bounces on both screens; ease ours toward the host's. */
+  private nudgeBall([pos, vel]: NonNullable<StateMsg['b']>) {
+    const b = this.ball;
+    const lead = this.net!.delay;
+    const to = this.tmp.set(pos[0] + vel[0] * lead, pos[1], pos[2] + vel[2] * lead);
+    b.pos.lerp(to, to.distanceTo(b.pos) > 1.5 ? 1 : 0.25);
+    b.vel.lerp(this.tmp.set(...vel), 0.5);
+  }
+
   // ------------------------------------------------------------ camera
 
   /** What the camera should look at. */
   focus(out: THREE.Vector3): THREE.Vector3 {
     out.copy(this.user.pos);
-    if (this.mode === 'versus') {
+    if (this.mode !== 'practice') {
       // Lean toward the ball so you can see the action.
       out.x += (this.ball.pos.x - out.x) * 0.3;
       out.z += (this.ball.pos.z - out.z) * 0.3;
